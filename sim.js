@@ -5,20 +5,38 @@ if (typeof importScripts === 'function') importScripts('materials.js');
 const BLAST = .4;      // shortcut: share of explosive energy kept, so gas sound speed does not shrink the timestep; raise with a faster solver
 const HEAT = 2.5;      // plastic work to heat gain, above the real 0.9 because coarse cells smear out thin hot shear bands
 const GAM = 2.2;       // gas exponent of dense detonation products
-const MAXFX = 3000, STRIDE = 5;
+const MAXFX = 6000, STRIDE = 5;
 const SOLID = 0, GAS = 1, SPARK = 2, SMOKE = 3;
 
 let S = null;          // current scene
 
 // Turn a cell design into particle sites at spacing h, local coordinates centred on the design.
-function sample(d, h) {
-  const s = h / d.cell, W = Math.max(1, Math.round(d.w / s)), H = Math.max(1, Math.round(d.h / s)), out = new Uint8Array(W * H), cnt = new Uint16Array(MATS.length);
+// An area [x0, y0, x1, y1] in those coordinates limits the work to that part.
+function sample(d, h, area) {
+  if (area) {
+    const cx = d.w / 2, cy = d.h / 2, lim = (v, hi) => Math.min(hi, Math.max(0, Math.round(v)));
+    const x0 = lim(cx + area[0] / d.cell, d.w - 1), x1 = lim(cx + area[2] / d.cell, d.w), y0 = lim(cy + area[1] / d.cell, d.h - 1), y1 = lim(cy + area[3] / d.cell, d.h);
+    const w = Math.max(1, x1 - x0), g = Math.max(1, y1 - y0), data = new Uint8Array(w * g);
+    for (let y = 0; y < g; y++) data.set(d.data.subarray((y + y0) * d.w + x0, (y + y0) * d.w + x0 + w), y * w);
+    const part = sample({ cell: d.cell, w, h: g, data }, h), sx = (x0 + w / 2 - cx) * d.cell, sy = (y0 + g / 2 - cy) * d.cell;
+    for (const p of part.pts) { p[0] += sx; p[1] += sy; }
+    return part;
+  }
+  const s = h / d.cell, W = Math.max(1, Math.round(d.w / s)), H = Math.max(1, Math.round(d.h / s)), out = new Uint8Array(W * H), cnt = new Uint32Array(MATS.length), near4 = new Float32Array(MATS.length);
   for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
     const x0 = Math.floor(i * d.w / W), x1 = Math.max(x0 + 1, Math.floor((i + 1) * d.w / W));
     const y0 = Math.floor(j * d.h / H), y1 = Math.max(y0 + 1, Math.floor((j + 1) * d.h / H));
     cnt.fill(0);
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) cnt[d.data[y * d.w + x]]++;
     let best = 0;
+    if (s < .7) { // finer than the drawing: weigh the four nearest cells, which rounds off the steps
+      const u = (i + .5) * d.w / W - .5, v = (j + .5) * d.h / H - .5, a = Math.floor(u), b = Math.floor(v), votes = near4;
+      votes.fill(0);
+      for (let y = b; y < b + 2; y++) for (let x = a; x < a + 2; x++) votes[x < 0 || y < 0 || x >= d.w || y >= d.h ? 0 : d.data[y * d.w + x]] += (1 - Math.abs(u - x)) * (1 - Math.abs(v - y));
+      for (let m = 1; m < votes.length; m++) if (votes[m] > votes[best]) best = m;
+      out[j * W + i] = best;
+      continue;
+    }
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) cnt[d.data[y * d.w + x]]++;
     if (cnt[MAT.fuze_inertia]) best = MAT.fuze_inertia;
     else if (cnt[MAT.primer_poly]) best = MAT.primer_poly;
     else {
@@ -62,22 +80,48 @@ function targetSlabs(o, cal) {
 
 function build(o) {
   const shell = o.shell, custom = o.targetDesign, cal = shell.h * shell.cell, slabs = custom ? [] : targetSlabs(o, cal);
-  const area = filled(shell) + (custom ? filled(custom) : slabs.reduce((a, s) => a + s.t * s.high, 0));
-  const h = Math.sqrt(area / o.budget), dx = 2 * h;
-  const shot = sample(shell, h), tgt = custom ? sample(custom, h) : { pts: [], groups: 0 };
+  const solid = filled(shell), full = solid + (custom ? filled(custom) : slabs.reduce((a, s) => a + s.t * s.high, 0));
+  const a = o.angle * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a), aimY = custom ? -o.aim * custom.h * custom.cell / 2 : 0;
+  const turn = pts => { for (const p of pts) { const x = p[0], y = p[1] - aimY; p[0] = x * ca - y * sa; p[1] = x * sa + y * ca; } return pts; };
+  // Gap between the shell, nose at its own origin, and the first thing in its way.
+  const gapTo = (shot, pts, dx) => {
+    const nose = new Map(), row = y => Math.round(y / dx); let lo = Infinity;
+    for (const p of shot) nose.set(row(p[1]), Math.max(nose.get(row(p[1])) ?? -Infinity, p[0]));
+    for (const p of pts) for (let r = row(p[1]) - 1; r <= row(p[1]) + 1; r++) if (nose.has(r)) lo = Math.min(lo, p[0] - nose.get(r));
+    return lo;
+  };
+
+  let h = Math.sqrt(full / o.budget), still = [], stillH = h, tgt = { pts: [], groups: 0 };
+  if (custom) {
+    // A small shell needs fine particles, so simulate only the part of a big target around the hit.
+    const fine = Math.max(Math.min(shell.fine || 1, solid / (shell.w * shell.cell) / 5), Math.sqrt(solid / (.6 * o.budget)));
+    const bottom = custom.h * custom.cell / 2;
+    if (fine < h) {
+      const all = turn(sample(custom, h).pts), lo = gapTo(sample(shell, h).pts, all, 2 * h);
+      const hitX = lo === Infinity ? 0 : lo + shell.w * shell.cell / 2, near = (p, R) => Math.abs(p[1]) < R && Math.abs(p[0] - hitX - .7 * R) < R;
+      const room = (o.budget * fine * fine - solid) / (h * h);
+      let R = 0, top = Math.hypot(custom.w, custom.h) * custom.cell;
+      for (let k = 0; k < 20; k++) { const mid = (R + top) / 2; if (all.reduce((n, p) => n + near(p, mid), 0) < room) R = mid; else top = mid; }
+      const back = (x, y) => [x * ca + y * sa, -x * sa + y * ca + aimY], cs = [-1, 1].flatMap(i => [-1, 1].map(j => back(hitX + (.7 + i) * R, j * R)));
+      stillH = h; still = all.filter(p => !near(p, R - h / 2)); h = fine;
+      tgt = sample(custom, h, [Math.min(...cs.map(c => c[0])), Math.min(...cs.map(c => c[1])), Math.max(...cs.map(c => c[0])), Math.max(...cs.map(c => c[1]))]);
+      for (const p of tgt.pts) p[4] = p[1] > bottom - 4 * h ? 1 : 0;
+      tgt.pts = turn(tgt.pts).filter(p => near(p, R));
+      for (const p of tgt.pts) if (!near(p, R - 4 * h)) p[4] = 1;
+    } else {
+      tgt = sample(custom, h);
+      for (const p of tgt.pts) p[4] = p[1] > bottom - 4 * h ? 1 : 0;
+      turn(tgt.pts);
+    }
+  }
+  const dx = 2 * h, shot = sample(shell, h);
   for (const s of slabs) {
     const nx = Math.max(2, Math.round(s.t / h)), ny = Math.round(s.high / h);
-    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) tgt.pts.push([s.x + (i + .5) * h, (j + .5 - ny / 2) * h, s.m, -1]);
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) tgt.pts.push([s.x + (i + .5) * h, (j + .5 - ny / 2) * h, s.m, -1, j < 4 || j >= ny - 4 ? 1 : 0]);
   }
-  let hi = 0, lo = Infinity, front = 0;
-  for (const p of tgt.pts) { hi = Math.max(hi, Math.abs(p[1])); front = Math.min(front, p[0]); }
-  const a = o.angle * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a), clamp = hi - 2 * dx;
-  for (const p of tgt.pts) { p[4] = Math.abs(p[1]) > clamp ? 1 : 0; const x = p[0] - front, y = p[1]; p[0] = x * ca - y * sa; p[1] = x * sa + y * ca; }
-  // Put the shell so its closest row sits one short flight away from the target.
-  const nose = new Map(), row = y => Math.round(y / dx);
-  for (const p of shot.pts) nose.set(row(p[1]), Math.max(nose.get(row(p[1])) ?? -Infinity, p[0]));
-  for (const p of tgt.pts) for (let r = row(p[1]) - 1; r <= row(p[1]) + 1; r++) if (nose.has(r)) lo = Math.min(lo, p[0] - nose.get(r));
-  if (lo === Infinity) lo = 0;
+  if (!custom) turn(tgt.pts);
+  let lo = gapTo(shot.pts, tgt.pts, dx);
+  if (lo === Infinity) lo = tgt.pts.reduce((m, p) => Math.min(m, p[0]), Infinity) - shell.w * shell.cell / 2;
   const flight = Math.max(.15 * shell.w * shell.cell, .4 * cal), shift = lo - flight;
   for (const p of shot.pts) p[0] += shift;
 
@@ -85,12 +129,12 @@ function build(o) {
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
   for (const p of all) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
   const box = [x0, y0, x1, y1];
-  let mar = .7 * Math.max(x1 - x0, y1 - y0);
-  while ((x1 - x0 + 2 * mar) * (y1 - y0 + 2 * mar) / dx / dx > 3.2e5 && mar > 8 * dx) mar *= .9;
+  let mar = 1.1 * Math.max(x1 - x0, y1 - y0);
+  while ((x1 - x0 + 2 * mar) * (y1 - y0 + 2 * mar) / dx / dx > 4e5 && mar > 8 * dx) mar *= .9;
   const ox = x0 - mar, oy = y0 - mar, nx = Math.ceil((x1 - x0 + 2 * mar) / dx) + 3, ny = Math.ceil((y1 - y0 + 2 * mar) / dx) + 3;
 
-  // Soften all elastic stiffness by one factor. Yield keeps its real value, so penetration still scales with rho v^2 / Y.
-  const cs = Math.min(1, Math.max(1500, 1.3 * o.speed) / 4500);
+  // Soften all elastic stiffness by one factor. Slow shots without explosives can go softer still. Yield keeps its real value, so penetration still scales with rho v^2 / Y.
+  const cs = Math.min(1, Math.max(all.some(p => MATS[p[2]].e) ? 1500 : Math.min(1500, Math.max(1000, 10 * o.speed)), 1.3 * o.speed) / 4500);
   const f = () => new Float32Array(n);
   const P = { x: f(), y: f(), vx: f(), vy: f(), c0: f(), c1: f(), c2: f(), c3: f(), sx: f(), sy: f(), sxy: f(), pr: f(), J: f(), H: f(), ep: f(), D: f(), B: f(), r: f(), m: new Uint8Array(n), fix: new Uint8Array(n), g: new Int8Array(n), hot: new Uint8Array(n) };
   // Weak spots a few cells wide make cracks start in places and leave chunks, not dust.
@@ -106,6 +150,8 @@ function build(o) {
     P, list: Object.values(P), n, shellN: shot.pts.length, h, dx, nx, ny, ox, oy, cs, box, V0: h * h, G: new Float32Array(nx * ny * 4), fire: new Uint8Array(nx * ny),
     speed: o.speed, flight: Math.max(0, flight - 2.2 * dx), t: 0, steps: 0, cmax: 5200 * cs * 1.3, vmax: o.speed, dt0: 0,
     fuzes: Array.from({ length: groups }, (_, k) => ({ ref: k < shot.groups ? o.speed : 0, fired: false })), fuzeV: new Float64Array(groups), fuzeN: new Float64Array(groups),
+    far: new Float32Array(n * 7), farN: 0,
+    still: new Float32Array(still.flatMap(p => [p[0], p[1], 300, p[2], .8])), stillH,
     events: [], fx: [], cost: 0, tmax: 300,
   };
   S.dt0 = S.dt = .32 * dx / (S.cmax + S.vmax);
@@ -113,6 +159,13 @@ function build(o) {
 }
 
 function kill(i) { const l = --S.n; if (i !== l) for (const a of S.list) a[i] = a[l]; }
+// Past the grid a particle has nothing left to hit, so it coasts on its own with no limit on distance.
+function release(i) {
+  const { P, far } = S, k = S.farN++ * 7, gas = P.B[i] > 0;
+  far[k] = P.x[i]; far[k + 1] = P.y[i]; far[k + 2] = P.vx[i]; far[k + 3] = P.vy[i]; far[k + 4] = P.H[i];
+  far[k + 5] = P.m[i] + (gas ? 32 * GAS : 0); far[k + 6] = gas ? Math.sqrt(P.J[i]) : 1 - .4 * Math.min(1, P.D[i]) ** 3;
+  kill(i);
+}
 function addFx(kind, x, y, vx, vy, T, life, size) { if (S.fx.length < MAXFX) S.fx.push({ kind, x, y, vx, vy, T, life, age: 0, size }); }
 
 function step() {
@@ -140,7 +193,7 @@ function step() {
   }
   for (let k = 0; k < G.length; k += 4) if (G[k] > 0) { const q = 1 / G[k]; G[k + 1] *= q; G[k + 2] *= q; G[k + 3] *= q; }
 
-  let vmax = 0, cmax = 5200 * S.cs * 1.3, tmax = 300;
+  let vmax = 1, cmax = 5200 * S.cs * 1.3, tmax = 300;
   const cool = dt / (4000 * S.dt0), cond = dt / (900 * S.dt0), xmax = (nx - 3) * dx, ymax = (ny - 3) * dx, area = 1 / (dx * dx), sparkP = .012 * dt / S.dt0;
   fuzeV.fill(0); fuzeN.fill(0);
 
@@ -175,7 +228,7 @@ function step() {
       const cg = Math.sqrt(GAM * p * jn / mt.rho);
       if (cg > cmax) cmax = cg;
       sx[i] = sy[i] = sxy[i] = 0;
-      if (jn > 60) { if (Math.random() < .4) addFx(SMOKE, X[i], Y[i], u * .5, v * .5, T, 900 + 900 * Math.random(), 7); kill(i--); continue; }
+      if (jn > 60) { if (Math.random() < .4) addFx(SMOKE, X[i], Y[i], u * .5, v * .5, T, 2500 + 2500 * Math.random(), 7); kill(i--); continue; }
     } else {
       const lat = mt.L / mt.cp, liquid = T > mt.Tm + lat * .5, eta = 1 / jn - 1;
       p = mt.K * (eta > 0 ? eta * (1 + 1.5 * eta) : eta);
@@ -199,7 +252,7 @@ function step() {
         const sp = mt.spall * R[i] * (.1 + .9 * th);
         if (p < -sp) { p = -sp; if (D[i] < 1) D[i] += .05 * dt / S.dt0 + .02; }
         if (D[i] >= 1) {
-          if (D[i] < 2) { D[i] = 2; if (mt.dust && Math.random() < .12) addFx(SMOKE, X[i], Y[i], u * .6, v * .6, 300, 900 + 1200 * Math.random(), 6); }
+          if (D[i] < 2) { D[i] = 2; if (mt.dust && Math.random() < .12) addFx(SMOKE, X[i], Y[i], u * .6, v * .6, 300, 2500 + 2500 * Math.random(), 6); }
           if (p < 0) { p = 0; jn = Math.min(jn, 1.06); }
         }
         sx[i] = nxx; sy[i] = nyy; sxy[i] = nxy;
@@ -221,7 +274,8 @@ function step() {
     VX[i] = u; VY[i] = v; c0[i] = a; c1[i] = b; c2[i] = c; c3[i] = d;
     X[i] += dt * u; Y[i] += dt * v;
     const sp = u * u + v * v; if (sp > vmax) vmax = sp;
-    if (!(X[i] > 2 * dx && X[i] < xmax && Y[i] > 2 * dx && Y[i] < ymax && sp < 1e10)) kill(i--);
+    if (!(sp < 1e10)) kill(i--);
+    else if (!(X[i] > 2 * dx && X[i] < xmax && Y[i] > 2 * dx && Y[i] < ymax)) release(i--);
   }
   S.vmax = Math.sqrt(vmax); S.cmax = cmax; S.tmax = tmax;
 
@@ -238,13 +292,18 @@ function step() {
   const inside = f => f.x > 0 && f.y > 0 && f.x < xmax && f.y < ymax && G[((f.y * inv | 0) * nx + (f.x * inv | 0)) * 4] * area > 900;
   S.fx = S.fx.filter(f => (f.age += age) < f.life && !(f.kind === SPARK && f.age > 40 && inside(f)));
   for (const f of S.fx) { f.x += f.vx * dt; f.y += f.vy * dt; f.vx *= drag; f.vy *= drag; if (f.kind === SPARK) f.T -= (f.T - 700) * .0025 * age; }
+  const far = S.far;
+  for (let k = 0; k < S.farN * 7; k += 7) {
+    far[k] += far[k + 2] * dt; far[k + 1] += far[k + 3] * dt; far[k + 4] -= (far[k + 4] - 300) * cool;
+    if (far[k + 5] >= 32 && (far[k + 6] *= 1 + .003 * age) > 14) { far.copyWithin(k, --S.farN * 7, S.farN * 7 + 7); k -= 7; } // gas has thinned out to nothing
+  }
   S.t += dt; S.steps++;
 }
 
 // Advance by sim seconds, but never compute for longer than limit ms so messages keep flowing.
 function advance(span, limit) {
   if (S.flight > 0) {
-    const d = Math.min(S.flight, Math.max(S.speed * span, S.box[2] * .001 + S.dx * .8));
+    const wide = S.box[2] - S.box[0], d = Math.min(S.flight, Math.max(Math.min(S.speed * span, wide * .02), wide * .001 + S.dx * .8));
     for (let i = 0; i < S.shellN; i++) S.P.x[i] += d;
     S.flight = S.flight - d < 1e-9 ? 0 : S.flight - d; S.t += d / S.speed;
     return;
@@ -256,7 +315,7 @@ function advance(span, limit) {
 }
 
 function frame(buf) {
-  const need = (S.n + MAXFX * 3) * STRIDE, out = buf && buf.byteLength >= need * 4 ? new Float32Array(buf) : new Float32Array(need);
+  const need = (S.n + S.farN + MAXFX * 3) * STRIDE, out = buf && buf.byteLength >= need * 4 ? new Float32Array(buf) : new Float32Array(need);
   const { P, ox, oy } = S;
   let k = 0;
   for (let i = 0; i < S.n; i++) {
@@ -265,6 +324,7 @@ function frame(buf) {
     out[k++] = H < m.Tm ? H : Math.max(m.Tm, H - lat);
     out[k++] = P.m[i] + (gas ? 32 * GAS : 0); out[k++] = gas ? Math.sqrt(P.J[i]) : 1 - .4 * Math.min(1, P.D[i]) ** 3;
   }
+  for (let j = 0; j < S.farN * 7; j += 7) { out[k++] = S.far[j] + ox; out[k++] = S.far[j + 1] + oy; out[k++] = S.far[j + 4]; out[k++] = S.far[j + 5]; out[k++] = S.far[j + 6]; }
   for (const f of S.fx) {
     const trail = f.kind === SPARK ? 3 : 1, a = 1 - f.age / f.life;
     for (let q = 0; q < trail; q++) {
@@ -278,7 +338,7 @@ function frame(buf) {
 
 if (typeof importScripts === 'function') onmessage = ({ data: q }) => {
   try {
-    if (q.type === 'build') { build(q); const f = frame(); postMessage({ ...f, type: 'built', id: q.id, box: S.box, dt0: S.dt0 }, [f.buf]); }
+    if (q.type === 'build') { build(q); const f = frame(); postMessage({ ...f, type: 'built', id: q.id, box: S.box, dt0: S.dt0, still: S.still, stillH: S.stillH }, [f.buf]); }
     else if (q.type === 'advance' && S) { advance(q.steps * S.dt0, q.limit); const f = frame(q.buf); f.id = q.id; postMessage(f, [f.buf]); }
   } catch (e) { postMessage({ type: 'error', message: String(e.message || e) }); }
 };
