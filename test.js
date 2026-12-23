@@ -40,6 +40,13 @@ let vy = 0, k = 0; for (let i = 0; i < S.n; i++) if (S.P.m[i] === MAT.steel_mild
 assert(vy / k < 600, 'the plate must slow a downward shot, now ' + vy / k);
 build({ ...shot, rot: -90 }); assert(S.flight === Infinity); for (let i = 0; i < 50; i++) advance(1e-6, 5); assert(S.steps === 0 && S.P.y[0] + S.oy < -3);
 
+// The clock follows the asked speed exactly, even below one step per frame.
+build({ shell: he, target: 'plate', rot: 0, angle: 0, aim: 0, speed: 300, thickness: .05, budget: 3000 }); while (S.flight > 0) advance(1e-6, 5);
+const t1 = S.t; for (let i = 0; i < 200; i++) advance(S.dt0 * .3, 1e3);
+assert(Math.abs((S.t - t1) / (60 * S.dt0) - 1) < .1, 'speed must be exact');
+buildFor({ shell: he, target: 'plate', rot: 0, angle: 0, aim: 0, speed: 300, thickness: .05, budget: 40000, ns: 250, rate: 1 });
+assert(S.n < 8000, 'fast speeds must lower the detail');
+
 // Every built-in pairing builds within budget, with the shell thick enough to simulate.
 const lib = builtins();
 for (const shell of lib.filter(d => d.kind === 'projectile')) for (const t of lib.filter(d => d.kind === 'target')) {

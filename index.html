@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#0a0c11">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css?v=1f9307d6">
+<link rel="stylesheet" href="style.css?v=c581d4da">
 </head>
 <body>
 <main class="app" id="app">
@@ -37,8 +37,7 @@
         <div class="field"><label for="angleN">Target slope (degrees)</label><input type="number" id="angleN"><input type="range" id="angle" min="0" max="70" step="1" value="0" aria-label="Slope"></div>
         <div class="field"><label for="aimN">Aim height (%)</label><input type="number" id="aimN"><input type="range" id="aim" min="-95" max="95" step="1" value="0" aria-label="Aim height"></div>
         <div class="field"><label for="thicknessN">Thickness (mm)</label><input type="number" id="thicknessN"><input type="range" id="thickness" min="5" max="600" step="5" aria-label="Thickness"></div>
-        <div class="row"><button id="slowmo" aria-pressed="true" title="T">Slow motion</button></div>
-        <div class="field"><label for="rate">Slow motion rate</label><output id="rateOut">1x</output><input type="range" id="rate" min="-3" max="2" step="0.5" value="0"></div>
+        <div class="field"><label for="rate">Simulation speed</label><output id="rateOut"></output><input type="range" id="rate" min="-5" max="0" step="0.1" value="-4"></div>
         <div class="row"><button id="heat" aria-pressed="false" title="H">Heat view</button><button id="fit">Fit view</button><button id="home">Reset positions</button></div>
         <h2>Designs</h2>
         <div class="field"><label for="pick">Design to edit or export</label><select id="pick"></select></div>
@@ -70,8 +69,8 @@
   </section>
   <input type="file" id="file" accept=".json,application/json" hidden>
 </main>
-<script src="materials.js?v=1f9307d6"></script>
-<script src="designs.js?v=1f9307d6"></script>
-<script src="main.js?v=1f9307d6"></script>
+<script src="materials.js?v=c581d4da"></script>
+<script src="designs.js?v=c581d4da"></script>
+<script src="main.js?v=c581d4da"></script>
 </body>
 </html>
