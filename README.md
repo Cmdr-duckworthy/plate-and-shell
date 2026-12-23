@@ -2,7 +2,7 @@
 
 A 2D sandbox for firing shells at armor plate, for desktop and phone browsers.
 
-Live at https://s1xinch.github.io/plate-and-shell/
+Live at https://cmdr-duckworthy.github.io/plate-and-shell/
 
 - Metal bends, cracks, melts and cools. Explosives burn from the fuze and turn into gas.
 - Draw your own shells and targets, or import `*.armorsandbox.json` files.
