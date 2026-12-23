@@ -9,7 +9,7 @@ const file = process.argv[2] && fs.readFileSync(process.argv[2], 'utf8');
 const src = ['materials.js', 'sim.js', 'designs.js'].map(f => fs.readFileSync(__dirname + '/' + f, 'utf8')).join('\n');
 new Function('assert', 'file', src + `
 const grid = (w, h, cell, fn) => { const data = new Uint8Array(w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data[y * w + x] = fn(x, y); return { kind: 'projectile', name: 'test', speed: 500, w, h, cell, data }; };
-const run = (o, steps) => { build({ target: 'plate', angle: 0, aim: 0, budget: 4000, ...o }); while (S.flight > 0) advance(1e-6, 5);
+const run = (o, steps) => { build({ target: 'plate', rot: 0, angle: 0, aim: 0, budget: 4000, ...o }); while (S.flight > 0) advance(1e-6, 5);
   let hot = 0, gas = 0; const ev = []; for (let i = 0; i < steps; i++) { step(); hot = Math.max(hot, S.tmax); gas = Math.max(gas, S.P.B.subarray(0, S.n).filter(b => b > .5).length); ev.push(...S.events.splice(0)); }
   for (const a of S.list) for (let i = 0; i < S.n; i++) if (!Number.isFinite(a[i])) throw new Error('NaN'); return { hot, ev, gas }; };
 
@@ -26,21 +26,29 @@ const rod = run({ shell: grid(150, 12, .002, () => MAT.tungsten), speed: 1600, t
 assert(rod.hot > 1780, 'fast tungsten must melt steel');
 console.log('ok', boom, rod);
 // A shot that misses everything keeps flying: nothing solid is lost past the grid.
-build({ shell: grid(40, 10, .002, () => MAT.steel_mild), target: 'plate', angle: 0, aim: 0, speed: 900, thickness: .005, budget: 3000 });
+build({ shell: grid(40, 10, .002, () => MAT.steel_mild), target: 'plate', rot: 0, angle: 0, aim: 0, speed: 900, thickness: .005, budget: 3000 });
 const total = S.n; while (S.flight > 0) advance(1e-6, 5);
 for (let i = 0; i < 6000; i++) step();
 assert.strictEqual(S.n + S.farN, total, 'solids must not vanish'); assert(S.farN > 100);
 assert(S.far[0] > S.nx * S.dx || S.farN < total);
 
+// A shell placed above and turned to face down hits the side of the plate; turned away it misses and keeps flying.
+const shot = { shell: grid(40, 10, .002, () => MAT.steel_mild), target: 'plate', angle: 0, aim: 0, speed: 900, thickness: .05, budget: 3000, pose: { x: 1.025, y: -3, tx: 1, ty: .5 } };
+build({ ...shot, rot: 90 }); assert(S.flight > 2 && S.flight < 4); while (S.flight > 0) advance(1e-6, 5);
+for (let i = 0; i < 300; i++) step();
+let vy = 0, k = 0; for (let i = 0; i < S.n; i++) if (S.P.m[i] === MAT.steel_mild) { vy += S.P.vy[i]; k++; }
+assert(vy / k < 600, 'the plate must slow a downward shot, now ' + vy / k);
+build({ ...shot, rot: -90 }); assert(S.flight === Infinity); for (let i = 0; i < 50; i++) advance(1e-6, 5); assert(S.steps === 0 && S.P.y[0] + S.oy < -3);
+
 // Every built-in pairing builds within budget, with the shell thick enough to simulate.
 const lib = builtins();
 for (const shell of lib.filter(d => d.kind === 'projectile')) for (const t of lib.filter(d => d.kind === 'target')) {
-  build({ shell, target: 'x', targetDesign: t, speed: shell.speed, angle: 0, aim: t.aim, thickness: .1, budget: 12000 });
+  build({ shell, target: 'x', targetDesign: t, speed: shell.speed, rot: 0, angle: 0, aim: t.aim, thickness: .1, budget: 12000 });
   const c = shell.w * shell.cell / S.h; assert(S.n < 16000 && S.n > S.shellN + 300, shell.name + ' / ' + t.name + ' ' + S.n + ' ' + S.shellN); assert(c >= 8, 'coarse ' + shell.name);
 }
 if (file) {
   const d = parseDesigns(file).designs[0]; console.log(d.name, d.w, d.h, d.speed);
-  build({ shell: d, target: 'plate', speed: d.speed, angle: 0, aim: 0, thickness: .1, budget: 40000 });
+  build({ shell: d, target: 'plate', speed: d.speed, rot: 0, angle: 0, aim: 0, thickness: .1, budget: 40000 });
   while (S.flight > 0) advance(1e-5, 5);
   const t0 = performance.now(); for (let i = 1; i <= 1600; i++) { step(); const e = S.events.splice(0); if (e.length || i % 200 === 0) console.log(i, (S.t * 1e3).toFixed(3) + 'ms', e.join(), 'n', S.n, 'gas', S.P.B.subarray(0, S.n).filter(b => b > .5).length, 'vmax', S.vmax | 0, 'T', S.tmax | 0); }
   console.log('ms/step', (performance.now() - t0) / 1600, 'grid', S.nx, S.ny);
