@@ -36,7 +36,7 @@ async function importFile(file) {
     const { designs, notices } = parseDesigns(await file.text());
     library.push(...designs);
     fillLists(designs[0]);
-    if (designs[0].kind === 'projectile') useShell(); else { useTarget(); rebuild(); }
+    if (designs[0].kind === 'projectile') useShell(); else { pose = null; useTarget(); rebuild(); }
     setTab('range');
     if (persist() || notices.length) notice([`Imported ${designs.map(d => d.name).join(', ')}.`, ...notices].join('\n'));
   } catch (e) { notice(e.message); }
@@ -56,10 +56,11 @@ let buildId = 0, state = 'building', waiting = false, spare = null, scene = null
 let slowmo = true;
 let budget = coarse ? 12000 : 40000;
 
+let pose = null; // where the shell and target were dragged to; null lines them up
 function rebuild(refit = true) {
   const d = shellNow(), t = $('target').value;
   state = 'building'; slow = 0; fitNext ||= refit;
-  sim.postMessage({ type: 'build', id: ++buildId, budget: slowmo ? budget : Math.min(budget, 8000), shell: d, target: t, targetDesign: library[t], speed: +$('speed').value, angle: +$('angle').value, aim: $('aim').value / 100, thickness: $('thickness').value / 1000 });
+  sim.postMessage({ type: 'build', id: ++buildId, budget: slowmo ? budget : Math.min(budget, 8000), shell: d, target: t, targetDesign: library[t], speed: +$('speed').value, pose, rot: +$('rot').value, angle: +$('angle').value, aim: $('aim').value / 100, thickness: $('thickness').value / 1000 });
   buttons();
 }
 sim.onmessage = ({ data: f }) => {
@@ -92,6 +93,7 @@ function reset() {
   setTab('range'); rebuild(false);
 }
 function buttons() {
+  dirty = true;
   const drawn = !!library[$('target').value];
   for (const s of ['', 'N']) { $('aim' + s).disabled = !drawn; $('thickness' + s).disabled = drawn; }
   $('fire').textContent = { running: 'Pause', paused: 'Resume' }[state] || 'Fire';
@@ -107,7 +109,8 @@ function tick(dt) {
 }
 function showStatus() {
   if (tab !== 'range') { $('status').textContent = ed ? `${ed.w} x ${ed.h} cells, ${+(ed.cell * 1000).toFixed(2)} mm each` : ''; return; }
-  if (last) $('status').textContent = `${(last.t * 1000).toFixed(3)} ms\nPeak ${Math.round(last.tmax)} K\nGrid ${gridStep() >= 1 ? gridStep() + ' m' : gridStep() * 1000 + ' mm'}`;
+  const hint = state === 'ready' ? '\nDrag the shell or target to move it' : '';
+  if (last) $('status').textContent = `${(last.t * 1000).toFixed(3)} ms\nPeak ${Math.round(last.tmax)} K\nGrid ${gridStep() >= 1 ? gridStep() + ' m' : gridStep() * 1000 + ' mm'}` + hint;
 }
 
 /* WebGL view */
@@ -213,6 +216,54 @@ function draw() {
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); points(1);
   gl.blendFunc(gl.ONE, gl.ONE); points(2);
 }
+
+/* Placing the shell and target before firing */
+
+const knob = $('knob');
+let held = null; // the part being dragged, with the buffers and pose it started from
+const canPlace = () => tab === 'range' && state === 'ready' && scene && last === scene;
+const shellSize = () => { const d = shellNow(); return [d.w * d.cell / 2, d.h * d.cell / 2]; };
+function partAt(px, py, slop) {
+  if (!canPlace()) return null;
+  const [x, y] = toWorld(px, py), [L, H] = shellSize(), s = slop / cam.z, a = $('rot').value * Math.PI / 180, dx = x - scene.pose.x, dy = y - scene.pose.y;
+  if (Math.abs(dx * Math.cos(a) + dy * Math.sin(a)) < L + s && Math.abs(dy * Math.cos(a) - dx * Math.sin(a)) < H + s) return 'shell';
+  const b = new Float32Array(last.buf), hit = (f, i, r) => Math.abs(f[i] - x) < r && Math.abs(f[i + 1] - y) < r;
+  for (let i = scene.shellN * 5; i < last.count * 5; i += 5) if (hit(b, i, Math.max(s * .5, last.h))) return 'target';
+  for (let i = 0; i < scene.still.length; i += 5) if (hit(scene.still, i, Math.max(s * .5, scene.stillH))) return 'target';
+  return null;
+}
+function grab(part, x, y) { held = { part, from: toWorld(x, y), base: new Float32Array(last.buf).slice(0, last.count * 5), still: scene.still.slice(), pose: { ...scene.pose }, rot: +$('rot').value }; }
+function haul(x, y) {
+  const { part, from, base, still, pose: p, rot } = held, w = toWorld(x, y), dx = w[0] - from[0], dy = w[1] - from[1], now = { ...p }, out = new Float32Array(last.buf), n = scene.shellN * 5;
+  if (part === 'target') {
+    now.tx += dx; now.ty += dy;
+    for (let i = n; i < base.length; i += 5) { out[i] = base[i] + dx; out[i + 1] = base[i + 1] + dy; }
+    for (let i = 0; i < still.length; i += 5) { scene.still[i] = still[i] + dx; scene.still[i + 1] = still[i + 1] + dy; }
+    uploadStill();
+  } else {
+    if (part === 'shell') { now.x += dx; now.y += dy; }
+    else { let d = Math.round(Math.atan2(w[1] - p.y, w[0] - p.x) * 180 / Math.PI + 90); if (d > 180) d -= 360; setPair('rot', d); }
+    const a = ($('rot').value - rot) * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+    for (let i = 0; i < n; i += 5) { const u = base[i] - p.x, v = base[i + 1] - p.y; out[i] = now.x + u * c - v * s; out[i + 1] = now.y + u * s + v * c; }
+  }
+  scene.pose = now; upload(last); dirty = true;
+}
+function drop(keep) {
+  if (!held) return;
+  if (keep) pose = scene.pose; else setPair('rot', held.rot);
+  held = null; rebuild(false);
+}
+function placeKnob() {
+  knob.hidden = !canPlace();
+  if (knob.hidden) return;
+  const st = stage(), a = $('rot').value * Math.PI / 180, r = shellSize()[1] * cam.z + 34;
+  const x = st.x + st.w / 2 + (scene.pose.x - cam.x) * cam.z + Math.sin(a) * r, y = st.y + st.h / 2 + (scene.pose.y - cam.y) * cam.z - Math.cos(a) * r;
+  knob.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`; knob.style.visibility = x < st.w && y < st.h ? 'visible' : 'hidden';
+}
+knob.addEventListener('pointerdown', e => { if (!canPlace()) return; knob.setPointerCapture(e.pointerId); grab('turn', e.clientX, e.clientY); });
+knob.addEventListener('pointermove', e => { if (held && held.part === 'turn') haul(e.clientX, e.clientY); });
+knob.addEventListener('pointerup', () => drop(true)); knob.addEventListener('pointercancel', () => drop(false));
+knob.addEventListener('keydown', e => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { setPair('rot', +$('rot').value + d); rebuild(false); } });
 function fitTo(c, x0, y0, x1, y1) { const s = stage(); c.x = (x0 + x1) / 2; c.y = (y0 + y1) / 2; c.z = Math.max(.01, Math.min((s.w - 24) / (x1 - x0), (s.h - 24) / (y1 - y0))); dirty = true; }
 function fitRange() { if (scene) { const [a, b, c, d] = scene.box, m = .16 * (c - a); fitTo(cam, a - .03 * (c - a), b, c + m, d); showStatus(); } }
 
@@ -305,11 +356,13 @@ let act = null, pinch = null;
 const camNow = () => tab === 'range' ? cam : ecam;
 const toWorld = (x, y) => { const s = stage(), c = camNow(); return [c.x + (x - s.x - s.w / 2) / c.z, c.y + (y - s.y - s.h / 2) / c.z]; };
 function zoomAt(x, y, k) { const c = camNow(), a = toWorld(x, y); c.z = clamp(c.z * k, tab === 'range' ? .5 : .05, tab === 'range' ? 2e5 : 80); const b = toWorld(x, y); c.x += a[0] - b[0]; c.y += a[1] - b[1]; dirty = true; showStatus(); }
-function cancelStroke() { if (act === 'paint') { ed.data = undo.pop(); repaint(); editButtons(); } line = null; act = null; }
+function cancelStroke() { if (act === 'move') drop(false); if (act === 'paint') { ed.data = undo.pop(); repaint(); editButtons(); } line = null; act = null; }
 for (const cv of [view, edit]) {
   cv.addEventListener('pointerdown', e => {
     cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]);
     if (ptrs.size > 1) { cancelStroke(); act = 'pinch'; pinch = null; return; }
+    const part = tab === 'range' && e.button === 0 && partAt(e.clientX, e.clientY, e.pointerType === 'mouse' ? 6 : 22);
+    if (part) { act = 'move'; grab(part, e.clientX, e.clientY); return; }
     if (tab === 'range' || tool === 'pan' || e.button > 0) { act = 'pan'; return; }
     const [x, y] = toWorld(e.clientX, e.clientY);
     if (tool === 'line') { act = 'line'; line = [x, y, x, y]; dirty = true; return; }
@@ -318,14 +371,16 @@ for (const cv of [view, edit]) {
     act = 'paint'; stroke(x, y, x, y, tool === 'erase' ? 0 : mat);
   });
   cv.addEventListener('pointermove', e => {
-    const p = ptrs.get(e.pointerId); if (!p) return;
+    const p = ptrs.get(e.pointerId);
+    if (!p) { if (cv === view && e.pointerType === 'mouse') cv.style.cursor = partAt(e.clientX, e.clientY, 6) ? 'move' : 'default'; return; }
     const [x0, y0] = p, x = e.clientX, y = e.clientY, c = camNow();
     p[0] = x; p[1] = y;
     if (act === 'pinch' && ptrs.size === 2) {
       const [a, b] = [...ptrs.values()], n = { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1 };
       if (pinch) { c.x -= (n.x - pinch.x) / c.z; c.y -= (n.y - pinch.y) / c.z; zoomAt(n.x, n.y, n.d / pinch.d); }
       pinch = n;
-    } else if (act === 'pan') { c.x -= (x - x0) / c.z; c.y -= (y - y0) / c.z; dirty = true; }
+    } else if (act === 'move') haul(x, y);
+    else if (act === 'pan') { c.x -= (x - x0) / c.z; c.y -= (y - y0) / c.z; dirty = true; }
     else if (act === 'line') { [line[2], line[3]] = toWorld(x, y); dirty = true; }
     else if (act === 'paint' && tool !== 'fill') stroke(...toWorld(x0, y0), ...toWorld(x, y), tool === 'erase' ? 0 : mat);
   });
@@ -333,6 +388,7 @@ for (const cv of [view, edit]) {
     if (!ptrs.delete(e.pointerId)) return;
     if (e.type === 'pointercancel') cancelStroke();
     if (act === 'line') { remember(); stroke(...line, mat); line = null; }
+    if (act === 'move') drop(true);
     pinch = null;
     if (!ptrs.size) act = null; else if (act !== 'pinch') act = null;
   };
@@ -345,17 +401,17 @@ for (const cv of [view, edit]) {
 
 function shut(v) { panel.classList.toggle('shut', v); $('toggle').textContent = v ? 'Show' : 'Hide'; $('toggle').setAttribute('aria-expanded', !v); dirty = true; if (tab === 'range') fitRange(); else fitTo(ecam, 0, 0, ed.w, ed.h); }
 function setPair(id, v) { $(id).value = v; $(id + 'N').value = $(id).value; }
-for (const id of ['speed', 'angle', 'aim', 'thickness']) {
+for (const id of ['speed', 'rot', 'angle', 'aim', 'thickness']) {
   const r = $(id), n = $(id + 'N'); n.min = r.min; n.max = r.max; n.step = r.step; n.value = r.value;
   r.addEventListener('input', () => { n.value = r.value; rebuild(); });
   n.addEventListener('change', () => { setPair(id, n.value); rebuild(); });
 }
 function useShell() {
-  const d = shellNow(); setPair('speed', d.speed);
+  const d = shellNow(); pose = null; setPair('rot', 0); setPair('speed', d.speed);
   setPair('thickness', d.thickness || d.h * d.cell * 300); rebuild();
 }
 $('shell').onchange = () => { $('pick').value = $('shell').value; useShell(); };
-$('target').onchange = () => { if ($('target').value === 'slope') setPair('angle', 50); if ($('target').value === 'plate') setPair('angle', 0); useTarget(); rebuild(); };
+$('target').onchange = () => { pose = null; if ($('target').value === 'slope') setPair('angle', 50); if ($('target').value === 'plate') setPair('angle', 0); useTarget(); rebuild(); };
 function useTarget() { const d = library[$('target').value]; if (d) { setPair('angle', 0); setPair('aim', Math.round((d.aim || 0) * 100)); } }
 $('rate').oninput = () => { $('rateOut').textContent = +rate().toFixed(2) + 'x'; };
 $('fire').onclick = fire; $('reset').onclick = reset;
@@ -363,7 +419,7 @@ const oneStep = () => { setTab('range'); if (state === 'building') return; state
 $('step').onclick = oneStep; $('toggle').onclick = () => shut(!panel.classList.contains('shut'));
 const toggleHeat = () => { heat = !heat; $('heat').setAttribute('aria-pressed', heat); dirty = true; };
 const toggleSlow = () => { slowmo = !slowmo; $('slowmo').setAttribute('aria-pressed', slowmo); $('rate').disabled = !slowmo; if (state === 'ready') rebuild(false); };
-$('slowmo').onclick = toggleSlow; $('heat').onclick = toggleHeat; $('fit').onclick = fitRange; $('fitEdit').onclick = () => fitTo(ecam, 0, 0, ed.w, ed.h);
+$('slowmo').onclick = toggleSlow; $('heat').onclick = toggleHeat; $('fit').onclick = fitRange; $('home').onclick = () => { pose = null; setPair('rot', 0); rebuild(); }; $('fitEdit').onclick = () => fitTo(ecam, 0, 0, ed.w, ed.h);
 $('tabRange').onclick = () => setTab('range'); $('tabBuild').onclick = () => setTab('build');
 $('import').onclick = () => $('file').click();
 $('file').onchange = () => { importFile($('file').files[0]); $('file').value = ''; };
@@ -400,7 +456,7 @@ $('save').onclick = () => {
   const d = edited(); if (!d) return;
   const i = library.findIndex(q => !q.builtin && q.name === d.name && q.kind === d.kind);
   if (i < 0) library.push(d); else library[i] = d;
-  fillLists(d); setTab('range'); if (d.kind === 'projectile') useShell(); else { useTarget(); rebuild(); }
+  fillLists(d); setTab('range'); if (d.kind === 'projectile') useShell(); else { pose = null; useTarget(); rebuild(); }
   if (persist()) notice(`Saved ${d.name}.`);
 };
 $('exportEdit').onclick = () => { const d = edited(); if (d) download(d); };
@@ -429,7 +485,7 @@ let prev = 0;
 function loop(t) {
   const dt = Math.min(.05, (t - prev) / 1000 || 0); prev = t;
   tick(dt);
-  if (dirty) { dirty = false; tab === 'range' ? draw() : drawEdit(); }
+  if (dirty) { dirty = false; tab === 'range' ? draw() : drawEdit(); placeKnob(); }
   requestAnimationFrame(loop);
 }
 if ($('notice').className) notice('');
