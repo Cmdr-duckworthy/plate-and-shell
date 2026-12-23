@@ -163,7 +163,7 @@ function build(o) {
   const groups = Math.min(127, shot.groups + tgt.groups);
   S = {
     P, list: Object.values(P), n, shellN: shot.pts.length, h, dx, nx, ny, ox, oy, cs, box, V0: h * h, G: new Float32Array(nx * ny * 4), fire: new Uint8Array(nx * ny),
-    speed: o.speed, flight, flight0: hits ? flight : 0, ux, uy, pose: { x: at[0], y: at[1], tx, ty }, t: 0, steps: 0, cmax: 5200 * cs * 1.3, vmax: o.speed, dt0: 0,
+    speed: o.speed, flight, flight0: hits ? flight : 0, ux, uy, pose: { x: at[0], y: at[1], tx, ty }, t: 0, owed: 0, steps: 0, cmax: 5200 * cs * 1.3, vmax: o.speed, dt0: 0,
     fuzes: Array.from({ length: groups }, (_, k) => ({ ref: k < shot.groups ? o.speed : 0, fired: false })), fuzeV: new Float64Array(groups), fuzeN: new Float64Array(groups),
     far: new Float32Array(n * 7), farN: 0,
     still: new Float32Array(still.flatMap(p => [p[0], p[1], 300, p[2], .8])), stillH,
@@ -318,13 +318,15 @@ function step() {
 // Advance by sim seconds, but never compute for longer than limit ms so messages keep flowing.
 function advance(span, limit) {
   if (S.flight > 0) {
-    const wide = S.box[2] - S.box[0], d = Math.min(S.flight, Math.max(Math.min(S.speed * span, wide * .02), wide * .001 + S.dx * .8, S.flight0 / 45));
+    const wide = S.box[2] - S.box[0], d = Math.min(S.flight, Math.max(S.speed * span, wide * .001 + S.dx * .8, S.flight0 / 45));
     for (let i = 0; i < S.shellN; i++) { S.P.x[i] += d * S.ux; S.P.y[i] += d * S.uy; }
     S.flight = S.flight - d < 1e-9 ? 0 : S.flight - d; S.t += d / S.speed;
     return;
   }
-  const end = S.t + span, t0 = performance.now(), s0 = S.steps;
-  do step(); while (S.t < end && performance.now() - t0 < limit);
+  // Carry the unused part of a frame over, so very slow speeds stay exact; drop it when the device falls behind.
+  const t0 = performance.now(), s0 = S.steps;
+  for (S.owed += span; S.owed > 0; S.owed -= S.dt) { if (performance.now() - t0 > limit) { S.owed = 0; break; } step(); }
+  if (S.steps === s0) return;
   const ms = (performance.now() - t0) / (S.steps - s0);
   S.cost = S.cost ? S.cost * .95 + ms * .05 : ms;
 }
@@ -351,9 +353,18 @@ function frame(buf) {
   return { type: 'frame', buf: out.buffer, count: k / STRIDE, t: S.t, h: S.h, tmax: S.tmax, cost: S.cost, steps: S.steps, n: S.n, events: S.events.splice(0) };
 }
 
+// Fewer particles allow longer steps as well as cheaper ones, so speed grows as count^-1.5. Lower the detail to reach the wanted speed.
+// rate is sim seconds per real second, ns the measured cost of one particle step.
+function buildFor(o) {
+  build(o);
+  const have = 1 / (S.n * o.ns * 1e-9), want = o.rate ? o.rate / S.dt0 : 90;
+  const budget = Math.max(5000, o.budget * (have / want) ** (2 / 3));
+  if (budget < .85 * o.budget) build({ ...o, budget });
+}
+
 if (typeof importScripts === 'function') onmessage = ({ data: q }) => {
   try {
-    if (q.type === 'build') { build(q); const f = frame(); postMessage({ ...f, type: 'built', id: q.id, box: S.box, pose: S.pose, shellN: S.shellN, dt0: S.dt0, still: S.still, stillH: S.stillH }, [f.buf]); }
-    else if (q.type === 'advance' && S) { advance(q.steps * S.dt0, q.limit); const f = frame(q.buf); f.id = q.id; postMessage(f, [f.buf]); }
+    if (q.type === 'build') { buildFor(q); const f = frame(); postMessage({ ...f, type: 'built', id: q.id, box: S.box, pose: S.pose, shellN: S.shellN, dt0: S.dt0, still: S.still, stillH: S.stillH }, [f.buf]); }
+    else if (q.type === 'advance' && S) { advance(q.span || 4 * S.dt0, q.limit); const f = frame(q.buf); f.id = q.id; postMessage(f, [f.buf]); }
   } catch (e) { postMessage({ type: 'error', message: String(e.message || e) }); }
 };

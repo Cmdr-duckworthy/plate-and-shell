@@ -51,16 +51,15 @@ function download(d) {
 /* Simulation link */
 
 const sim = new Worker('sim.js?' + version);
-let buildId = 0, state = 'building', waiting = false, spare = null, scene = null, last = null, stepOnce = false, fitNext = true, heat = false, slow = 0;
-// Off means as fast as the device can compute, with coarser particles: at true speed a hit is over within one screen refresh.
-let slowmo = true;
+let buildId = 0, state = 'building', waiting = false, spare = null, scene = null, last = null, stepOnce = false, fitNext = true, heat = false;
+let ns = 250, speedSet = false, real = 0, lastAt = 0; // cost of one particle step, whether the person chose a speed, and the speed reached
 let budget = coarse ? 12000 : 40000;
 
 let pose = null; // where the shell and target were dragged to; null lines them up
 function rebuild(refit = true) {
   const d = shellNow(), t = $('target').value;
-  state = 'building'; slow = 0; fitNext ||= refit;
-  sim.postMessage({ type: 'build', id: ++buildId, budget: slowmo ? budget : Math.min(budget, 8000), shell: d, target: t, targetDesign: library[t], speed: +$('speed').value, pose, rot: +$('rot').value, angle: +$('angle').value, aim: $('aim').value / 100, thickness: $('thickness').value / 1000 });
+  state = 'building'; real = 0; fitNext ||= refit;
+  sim.postMessage({ type: 'build', id: ++buildId, budget, ns, rate: speedSet ? rate() : 0, shell: d, target: t, targetDesign: library[t], speed: +$('speed').value, pose, rot: +$('rot').value, angle: +$('angle').value, aim: $('aim').value / 100, thickness: $('thickness').value / 1000 });
   buttons();
 }
 sim.onmessage = ({ data: f }) => {
@@ -68,12 +67,16 @@ sim.onmessage = ({ data: f }) => {
   if (f.type === 'built') {
     if (f.id !== buildId) return;
     scene = f; uploadStill(); state = pendingFire ? 'running' : 'ready'; pendingFire = false; waiting = false;
+    if (!speedSet) { $('rate').value = Math.log10(150 * f.dt0); showRate(); }
     if (fitNext) { fitRange(); fitNext = false; }
   } else {
     waiting = false;
     if (f.id !== buildId) return;
     if (f.events.length) notice(f.events[0] + '.');
-    slow = f.cost;
+    if (f.steps > 20) ns = f.cost * 1e6 / f.n;
+    const now = performance.now(), v = (f.t - last.t) / (now - lastAt) * 1000;
+    if (last.steps && state === 'running') real = real ? real * .9 + v * .1 : v;
+    lastAt = now;
   }
   spare = last && last.buf; last = f; dirty = true; upload(f); buttons(); showStatus();
 };
@@ -89,7 +92,6 @@ function fire() {
   buttons();
 }
 function reset() {
-  if (slowmo && slow > 14 && budget > 6000) { budget = Math.round(budget * .7); notice(`Detail lowered to ${budget} particles to keep the simulation quick.`); }
   setTab('range'); rebuild(false);
 }
 function buttons() {
@@ -99,18 +101,21 @@ function buttons() {
   $('fire').textContent = { running: 'Pause', paused: 'Resume' }[state] || 'Fire';
   $('remove').disabled = library[$('pick').value].builtin;
 }
-const rate = () => 2 ** $('rate').value;
+const rate = () => +(10 ** $('rate').value).toPrecision(2);
+const showRate = () => { $('rateOut').textContent = rate() + 'x'; };
 function tick(dt) {
   if (waiting || !(state === 'running' || stepOnce)) return;
   waiting = true;
   const buf = spare; spare = null;
-  sim.postMessage({ type: 'advance', id: buildId, steps: stepOnce ? 4 : slowmo ? 150 * rate() * dt : 1e4, limit: 28, buf }, buf ? [buf] : []);
+  sim.postMessage({ type: 'advance', id: buildId, span: stepOnce ? 0 : rate() * dt, limit: 28, buf }, buf ? [buf] : []);
   stepOnce = false;
 }
 function showStatus() {
   if (tab !== 'range') { $('status').textContent = ed ? `${ed.w} x ${ed.h} cells, ${+(ed.cell * 1000).toFixed(2)} mm each` : ''; return; }
   const hint = state === 'ready' ? '\nDrag the shell or target to move it' : '';
-  if (last) $('status').textContent = `${(last.t * 1000).toFixed(3)} ms\nPeak ${Math.round(last.tmax)} K\nGrid ${gridStep() >= 1 ? gridStep() + ' m' : gridStep() * 1000 + ' mm'}` + hint;
+  const held = real && real < .8 * rate();
+  const pace = held ? `\nRunning at ${+real.toPrecision(2)}x, limited by this device` : '';
+  if (last) $('status').textContent = `${(last.t * 1000).toFixed(3)} ms\nPeak ${Math.round(last.tmax)} K\nGrid ${gridStep() >= 1 ? gridStep() + ' m' : gridStep() * 1000 + ' mm'}\n${last.n} particles` + pace + hint;
 }
 
 /* WebGL view */
@@ -413,13 +418,13 @@ function useShell() {
 $('shell').onchange = () => { $('pick').value = $('shell').value; useShell(); };
 $('target').onchange = () => { pose = null; if ($('target').value === 'slope') setPair('angle', 50); if ($('target').value === 'plate') setPair('angle', 0); useTarget(); rebuild(); };
 function useTarget() { const d = library[$('target').value]; if (d) { setPair('angle', 0); setPair('aim', Math.round((d.aim || 0) * 100)); } }
-$('rate').oninput = () => { $('rateOut').textContent = +rate().toFixed(2) + 'x'; };
+$('rate').oninput = () => { speedSet = true; real = 0; showRate(); };
+$('rate').onchange = () => { if (state === 'ready') rebuild(false); };
 $('fire').onclick = fire; $('reset').onclick = reset;
 const oneStep = () => { setTab('range'); if (state === 'building') return; state = 'paused'; stepOnce = true; buttons(); };
 $('step').onclick = oneStep; $('toggle').onclick = () => shut(!panel.classList.contains('shut'));
 const toggleHeat = () => { heat = !heat; $('heat').setAttribute('aria-pressed', heat); dirty = true; };
-const toggleSlow = () => { slowmo = !slowmo; $('slowmo').setAttribute('aria-pressed', slowmo); $('rate').disabled = !slowmo; if (state === 'ready') rebuild(false); };
-$('slowmo').onclick = toggleSlow; $('heat').onclick = toggleHeat; $('fit').onclick = fitRange; $('home').onclick = () => { pose = null; setPair('rot', 0); rebuild(); }; $('fitEdit').onclick = () => fitTo(ecam, 0, 0, ed.w, ed.h);
+$('heat').onclick = toggleHeat; $('fit').onclick = fitRange; $('home').onclick = () => { pose = null; setPair('rot', 0); rebuild(); }; $('fitEdit').onclick = () => fitTo(ecam, 0, 0, ed.w, ed.h);
 $('tabRange').onclick = () => setTab('range'); $('tabBuild').onclick = () => setTab('build');
 $('import').onclick = () => $('file').click();
 $('file').onchange = () => { importFile($('file').files[0]); $('file').value = ''; };
@@ -467,7 +472,7 @@ addEventListener('keydown', e => {
   if (e.ctrlKey || e.metaKey) { if (tab === 'build' && (k === 'z' || k === 'y')) { e.preventDefault(); k === 'y' || e.shiftKey ? travel(redo, undo) : travel(undo, redo); } return; }
   if (e.altKey) return;
   if (k === ' ') { if (e.target.tagName === 'BUTTON') return; e.preventDefault(); if (!e.repeat) fire(); }
-  else if (tab === 'range') ({ s: oneStep, r: reset, h: toggleHeat, t: toggleSlow })[k]?.();
+  else if (tab === 'range') ({ s: oneStep, r: reset, h: toggleHeat })[k]?.();
   else { const t = { b: 'brush', e: 'erase', f: 'fill', l: 'line', p: 'pan' }[k]; if (t) { tool = t; editButtons(); } else if (k === 'm') toggleMirror(); }
 });
 addEventListener('dragover', e => { e.preventDefault(); app.classList.add('drop'); });
