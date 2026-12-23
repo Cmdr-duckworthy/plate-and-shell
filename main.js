@@ -73,7 +73,7 @@ sim.onmessage = ({ data: f }) => {
     waiting = false;
     if (f.id !== buildId) return;
     if (f.events.length) notice(f.events[0] + '.');
-    if (f.steps > 20) ns = f.cost * 1e6 / f.n;
+    if (f.steps > 20) ns = f.cost * 1e6 / f.awake;
     const now = performance.now(), v = (f.t - last.t) / (now - lastAt) * 1000;
     if (last.steps && state === 'running') real = real ? real * .9 + v * .1 : v;
     lastAt = now;
@@ -120,7 +120,7 @@ function showStatus() {
 
 /* WebGL view */
 
-let gl, prog = {}, vbo, vao, stillVbo, stillVao, field, fieldTex, dirty = true, count = 0;
+let gl, maxTex = 4096, prog = {}, vbo, vao, stillVbo, stillVao, field, fieldTex, dirty = true, count = 0;
 const cam = { x: 0, y: 0, z: 500 }, ecam = { x: 0, y: 0, z: 4 };
 const VS = `#version 300 es
 precision highp float; layout(location=0) in vec4 a; layout(location=1) in float s;
@@ -151,13 +151,17 @@ void main() { vec2 q = gl_PointCoord * 2. - 1.; float r = dot(q, q); if (r > 1.)
 const QVS = `#version 300 es
 void main() { gl_Position = vec4(gl_VertexID == 1 ? 3. : -1., gl_VertexID == 2 ? 3. : -1., 0, 1); }`;
 const QFS = `#version 300 es
-precision highp float; uniform sampler2D tex; uniform vec4 cam; uniform vec2 res; uniform float grid; out vec4 o;
+precision highp float; uniform sampler2D tex; uniform vec4 cam; uniform vec2 res; uniform float grid; uniform int fine; out vec4 o;
 void main() {
   vec2 px = gl_FragCoord.xy - res * .5; px.x -= cam.w * res.x * .5; vec2 w = vec2(px.x, -px.y) / cam.z + cam.xy;
   vec2 g = abs(fract(w / grid + .5) - .5) * grid * cam.z; float l = 1. - smoothstep(.4, 1.2, min(g.x, g.y));
   vec3 bg = vec3(.032, .038, .055) + l * vec3(.022, .026, .036);
-  vec4 f = texelFetch(tex, ivec2(gl_FragCoord.xy), 0); float a = smoothstep(.42, .62, f.a);
-  o = vec4(mix(bg, f.rgb / max(f.a, 1e-3) * mix(.8, 1., smoothstep(.6, 1.1, f.a)), a), 1);
+  vec3 sum = vec3(0);
+  for (int j = 0; j < fine; j++) for (int i = 0; i < fine; i++) {
+    vec4 f = texelFetch(tex, ivec2(gl_FragCoord.xy) * fine + ivec2(i, j), 0); float a = smoothstep(.42, .62, f.a);
+    sum += mix(bg, min(f.rgb / max(f.a, 1e-3) * mix(.8, 1., smoothstep(.6, 1.1, f.a)), 1.), a);
+  }
+  o = vec4(sum / float(fine * fine), 1);
 }`;
 function program(vs, fs) {
   const p = gl.createProgram();
@@ -169,10 +173,11 @@ function program(vs, fs) {
 function initGL() {
   gl = view.getContext('webgl2', { antialias: false });
   if (!gl || !(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'))) { gl = null; return notice('This browser does not support the graphics this page needs (WebGL2).'); }
+  maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
   prog.pts = program(VS, FS); prog.quad = program(QVS, QFS);
   gl.useProgram(prog.pts.p);
   gl.uniform3fv(prog.pts.u('pal'), new Float32Array(MATS.flatMap(m => m ? [1, 3, 5].map(k => parseInt(m.col.substr(k, 2), 16) / 255) : [0, 0, 0])));
-  for (const q of ['pts', 'quad']) prog[q].loc = Object.fromEntries(['cam', 'res', 'h', 'pass', 'heat', 'grid'].map(n => [n, prog[q].u(n)]));
+  for (const q of ['pts', 'quad']) prog[q].loc = Object.fromEntries(['cam', 'res', 'h', 'pass', 'heat', 'grid', 'fine'].map(n => [n, prog[q].u(n)]));
   const points = buf => {
     const a = gl.createVertexArray(); gl.bindVertexArray(a); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 20, 0);
@@ -202,22 +207,24 @@ function draw() {
   if (!gl || !scene) return;
   const W = view.width, H = view.height, k = W / innerWidth, st = stage();
   const ox = (st.x + st.w / 2) / innerWidth * 2 - 1, cy = cam.y + (innerHeight / 2 - st.y - st.h / 2) / cam.z, c = [cam.x, cy, cam.z * k, ox];
-  if (!fieldTex || fieldTex.W !== W || fieldTex.H !== H) {
+  // When particles shrink to a few pixels, draw the solids larger and average down, which keeps thin walls and edges clean.
+  const px = last.h * cam.z * k, fine = Math.min(px < 1.5 ? 3 : px < 4 ? 2 : 1, Math.floor(maxTex / Math.max(W, H)), Math.max(1, Math.floor(Math.sqrt((coarse ? 8e6 : 1.6e7) / (W * H))))), FW = W * fine, FH = H * fine;
+  if (!fieldTex || fieldTex.W !== FW || fieldTex.H !== FH) {
     if (fieldTex) gl.deleteTexture(fieldTex);
-    fieldTex = gl.createTexture(); fieldTex.W = W; fieldTex.H = H; gl.bindTexture(gl.TEXTURE_2D, fieldTex);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, W, H);
+    fieldTex = gl.createTexture(); fieldTex.W = FW; fieldTex.H = FH; gl.bindTexture(gl.TEXTURE_2D, fieldTex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, FW, FH);
     gl.bindFramebuffer(gl.FRAMEBUFFER, field); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fieldTex, 0);
   }
-  const points = pass => {
-    const l = prog.pts.loc; gl.useProgram(prog.pts.p); gl.uniform4fv(l.cam, c); gl.uniform2f(l.res, W, H); gl.uniform1f(l.h, last.h); gl.uniform1i(l.pass, pass); gl.uniform1i(l.heat, heat);
+  const points = (pass, fine = 1) => {
+    const l = prog.pts.loc; gl.useProgram(prog.pts.p); gl.uniform4f(l.cam, c[0], c[1], c[2] * fine, c[3]); gl.uniform2f(l.res, W * fine, H * fine); gl.uniform1f(l.h, last.h); gl.uniform1i(l.pass, pass); gl.uniform1i(l.heat, heat);
     gl.drawArrays(gl.POINTS, 0, count);
   };
-  gl.viewport(0, 0, W, H); gl.bindVertexArray(vao);
+  gl.viewport(0, 0, FW, FH); gl.bindVertexArray(vao);
   gl.bindFramebuffer(gl.FRAMEBUFFER, field); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
-  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); points(0);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); points(0, fine);
   if (scene.still.length) { gl.uniform1f(prog.pts.loc.h, scene.stillH); gl.bindVertexArray(stillVao); gl.drawArrays(gl.POINTS, 0, scene.still.length / 5); gl.bindVertexArray(vao); }
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.disable(gl.BLEND);
-  const l = prog.quad.loc; gl.useProgram(prog.quad.p); gl.uniform4fv(l.cam, c); gl.uniform2f(l.res, W, H); gl.uniform1f(l.grid, gridStep()); gl.bindTexture(gl.TEXTURE_2D, fieldTex); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.disable(gl.BLEND);
+  const l = prog.quad.loc; gl.useProgram(prog.quad.p); gl.uniform4fv(l.cam, c); gl.uniform2f(l.res, W, H); gl.uniform1f(l.grid, gridStep()); gl.uniform1i(l.fine, fine); gl.bindTexture(gl.TEXTURE_2D, fieldTex); gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); points(1);
   gl.blendFunc(gl.ONE, gl.ONE); points(2);
 }
@@ -270,7 +277,9 @@ knob.addEventListener('pointermove', e => { if (held && held.part === 'turn') ha
 knob.addEventListener('pointerup', () => drop(true)); knob.addEventListener('pointercancel', () => drop(false));
 knob.addEventListener('keydown', e => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { setPair('rot', +$('rot').value + d); rebuild(false); } });
 function fitTo(c, x0, y0, x1, y1) { const s = stage(); c.x = (x0 + x1) / 2; c.y = (y0 + y1) / 2; c.z = Math.max(.01, Math.min((s.w - 24) / (x1 - x0), (s.h - 24) / (y1 - y0))); dirty = true; }
-function fitRange() { if (scene) { const [a, b, c, d] = scene.box, m = .16 * (c - a); fitTo(cam, a - .03 * (c - a), b, c + m, d); showStatus(); } }
+let viewed = false; // the person panned or zoomed, so leave the view alone until they pick something new
+const keepOrFit = () => viewed ? dirty = true : fitRange();
+function fitRange() { viewed = false; if (scene) { const [a, b, c, d] = scene.box, m = .16 * (c - a); fitTo(cam, a - .03 * (c - a), b, c + m, d); showStatus(); } }
 
 /* Builder */
 
@@ -360,7 +369,7 @@ const ptrs = new Map();
 let act = null, pinch = null;
 const camNow = () => tab === 'range' ? cam : ecam;
 const toWorld = (x, y) => { const s = stage(), c = camNow(); return [c.x + (x - s.x - s.w / 2) / c.z, c.y + (y - s.y - s.h / 2) / c.z]; };
-function zoomAt(x, y, k) { const c = camNow(), a = toWorld(x, y); c.z = clamp(c.z * k, tab === 'range' ? .5 : .05, tab === 'range' ? 2e5 : 80); const b = toWorld(x, y); c.x += a[0] - b[0]; c.y += a[1] - b[1]; dirty = true; showStatus(); }
+function zoomAt(x, y, k) { if (tab === 'range') viewed = true; const c = camNow(), a = toWorld(x, y); c.z = clamp(c.z * k, tab === 'range' ? .5 : .05, tab === 'range' ? 2e5 : 80); const b = toWorld(x, y); c.x += a[0] - b[0]; c.y += a[1] - b[1]; dirty = true; showStatus(); }
 function cancelStroke() { if (act === 'move') drop(false); if (act === 'paint') { ed.data = undo.pop(); repaint(); editButtons(); } line = null; act = null; }
 for (const cv of [view, edit]) {
   cv.addEventListener('pointerdown', e => {
@@ -385,7 +394,7 @@ for (const cv of [view, edit]) {
       if (pinch) { c.x -= (n.x - pinch.x) / c.z; c.y -= (n.y - pinch.y) / c.z; zoomAt(n.x, n.y, n.d / pinch.d); }
       pinch = n;
     } else if (act === 'move') haul(x, y);
-    else if (act === 'pan') { c.x -= (x - x0) / c.z; c.y -= (y - y0) / c.z; dirty = true; }
+    else if (act === 'pan') { if (tab === 'range') viewed = true; c.x -= (x - x0) / c.z; c.y -= (y - y0) / c.z; dirty = true; }
     else if (act === 'line') { [line[2], line[3]] = toWorld(x, y); dirty = true; }
     else if (act === 'paint' && tool !== 'fill') stroke(...toWorld(x0, y0), ...toWorld(x, y), tool === 'erase' ? 0 : mat);
   });
@@ -404,12 +413,12 @@ for (const cv of [view, edit]) {
 
 /* Controls */
 
-function shut(v) { panel.classList.toggle('shut', v); $('toggle').textContent = v ? 'Show' : 'Hide'; $('toggle').setAttribute('aria-expanded', !v); dirty = true; if (tab === 'range') fitRange(); else fitTo(ecam, 0, 0, ed.w, ed.h); }
+function shut(v) { panel.classList.toggle('shut', v); $('toggle').textContent = v ? 'Show' : 'Hide'; $('toggle').setAttribute('aria-expanded', !v); dirty = true; if (tab === 'range') keepOrFit(); else fitTo(ecam, 0, 0, ed.w, ed.h); }
 function setPair(id, v) { $(id).value = v; $(id + 'N').value = $(id).value; }
 for (const id of ['speed', 'rot', 'angle', 'aim', 'thickness']) {
   const r = $(id), n = $(id + 'N'); n.min = r.min; n.max = r.max; n.step = r.step; n.value = r.value;
-  r.addEventListener('input', () => { n.value = r.value; rebuild(); });
-  n.addEventListener('change', () => { setPair(id, n.value); rebuild(); });
+  r.addEventListener('input', () => { n.value = r.value; rebuild(false); });
+  n.addEventListener('change', () => { setPair(id, n.value); rebuild(false); });
 }
 function useShell() {
   const d = shellNow(); pose = null; setPair('rot', 0); setPair('speed', d.speed);
@@ -481,7 +490,7 @@ addEventListener('drop', e => { e.preventDefault(); app.classList.remove('drop')
 
 function resize() {
   for (const c of [view, edit]) { c.width = Math.round(innerWidth * dpr()); c.height = Math.round(innerHeight * dpr()); }
-  if (tab === 'range') fitRange(); else fitTo(ecam, 0, 0, ed.w, ed.h);
+  if (tab === 'range') keepOrFit(); else fitTo(ecam, 0, 0, ed.w, ed.h);
   dirty = true;
 }
 addEventListener('resize', resize);

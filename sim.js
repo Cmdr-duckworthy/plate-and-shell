@@ -103,10 +103,13 @@ function build(o) {
     return [c[0] + go * ux, c[1] + go * uy];
   };
 
+  // A drawn target can be huge next to the shell. Spend up to twice the particles on it, since those away from the hit stay asleep.
+  const thick = solid / long;
+  if (custom) o = { ...o, budget: Math.max(o.budget, Math.min(2 * o.budget, full / (thick / 14) ** 2)) };
   let h = Math.sqrt(full / o.budget), still = [], stillH = h, tgt = { pts: [], groups: 0 };
   if (custom) {
     // A small shell needs fine particles, so simulate only the part of a big target around the hit.
-    const fine = Math.max(Math.min(shell.fine || 1, solid / (shell.w * shell.cell) / 5), Math.sqrt(solid / (.6 * o.budget)));
+    const fine = Math.max(Math.min(shell.fine || 1, thick / 5), Math.sqrt(solid / (.6 * o.budget)));
     const bottom = custom.h * custom.cell / 2;
     if (fine < h) {
       const all = turn(sample(custom, h).pts), rough = sample(shell, h).pts, c = place(rough, all, 2 * h), lo = gapTo(rough, c, all, 2 * h);
@@ -162,7 +165,7 @@ function build(o) {
   });
   const groups = Math.min(127, shot.groups + tgt.groups);
   S = {
-    P, list: Object.values(P), n, shellN: shot.pts.length, h, dx, nx, ny, ox, oy, cs, box, V0: h * h, G: new Float32Array(nx * ny * 4), fire: new Uint8Array(nx * ny),
+    P, list: Object.values(P), n, awake: shot.pts.length, moving: new Uint8Array(((nx >> 2) + 1) * ((ny >> 2) + 1)), shellN: shot.pts.length, h, dx, nx, ny, ox, oy, cs, box, V0: h * h, G: new Float32Array(nx * ny * 4), fire: new Uint8Array(nx * ny),
     speed: o.speed, flight, flight0: hits ? flight : 0, ux, uy, pose: { x: at[0], y: at[1], tx, ty }, t: 0, owed: 0, steps: 0, cmax: 5200 * cs * 1.3, vmax: o.speed, dt0: 0,
     fuzes: Array.from({ length: groups }, (_, k) => ({ ref: k < shot.groups ? o.speed : 0, fired: false })), fuzeV: new Float64Array(groups), fuzeN: new Float64Array(groups),
     far: new Float32Array(n * 7), farN: 0,
@@ -173,7 +176,24 @@ function build(o) {
   S.mat = MATS.map(m => m && ({ ...m, K: m.rho * (m.c * cs) ** 2, G: m.g * m.rho * (m.c * cs) ** 2, cn: m.c * cs, mass: m.rho * h * h, P0: m.e ? (GAM - 1) * m.rho * m.e * BLAST : 0, Dn: (m.D || 0) * cs }));
 }
 
-function kill(i) { const l = --S.n; if (i !== l) for (const a of S.list) a[i] = a[l]; }
+// Awake particles come first in every array, then the sleeping ones.
+function kill(i) {
+  const a = i < S.awake ? --S.awake : i, l = --S.n;
+  for (const q of S.list) { q[i] = q[a]; q[a] = q[l]; }
+}
+
+// Particles that nothing has reached yet cost nothing. Wake those within a block (4 cells) of anything moving or burning.
+function wake() {
+  const { P, moving, nx, ny, list } = S, k = .25 / S.dx, W = (nx >> 2) + 1, H = (ny >> 2) + 1, min = Math.max(.2, .0015 * S.speed) ** 2;
+  moving.fill(0);
+  for (let i = 0; i < S.awake; i++) if (P.vx[i] * P.vx[i] + P.vy[i] * P.vy[i] > min || P.B[i] > 0) moving[(P.y[i] * k | 0) * W + (P.x[i] * k | 0)] = 1;
+  for (let i = S.awake; i < S.n; i++) {
+    const x = P.x[i] * k | 0, y = P.y[i] * k | 0;
+    let near = P.B[i] > 0;
+    for (let v = Math.max(0, y - 1); v <= y + 1 && v < H && !near; v++) for (let u = Math.max(0, x - 1); u <= x + 1 && u < W; u++) if (moving[v * W + u]) { near = true; break; }
+    if (near) { const j = S.awake++; if (i !== j) for (const q of list) { const t = q[i]; q[i] = q[j]; q[j] = t; } }
+  }
+}
 // Past the grid a particle has nothing left to hit, so it coasts on its own with no limit on distance.
 function release(i) {
   const { P, far } = S, k = S.farN++ * 7, gas = P.B[i] > 0;
@@ -187,9 +207,10 @@ function step() {
   const { P, G, fire, nx, ny, dx, V0, mat, fuzes, fuzeV, fuzeN } = S, inv = 1 / dx, inv4 = 4 * inv * inv;
   const { x: X, y: Y, vx: VX, vy: VY, c0, c1, c2, c3, sx, sy, sxy, pr, J, H, ep, D, B, r: R, m: M, fix, g: FG, hot } = P;
   const dt = S.dt = Math.min(S.dt * 1.1, .32 * dx / (S.cmax + S.vmax)), stress = -dt * V0 * inv4;
+  if (S.awake < S.n && S.steps % 6 === 0) wake();
   G.fill(0); fire.fill(0);
 
-  for (let i = 0; i < S.n; i++) {
+  for (let i = 0; i < S.awake; i++) {
     const gx = X[i] * inv, gy = Y[i] * inv, bx = gx - .5 | 0, by = gy - .5 | 0, fx = gx - bx, fy = gy - by, mt = mat[M[i]];
     const w0 = .5 * (1.5 - fx) * (1.5 - fx), w1 = .75 - (fx - 1) * (fx - 1), w2 = .5 * (fx - .5) * (fx - .5);
     const ma = fix[i] ? mt.mass * 30 : mt.mass, s = stress * J[i], p = pr[i];
@@ -212,7 +233,7 @@ function step() {
   const cool = dt / (4000 * S.dt0), cond = dt / (900 * S.dt0), xmax = (nx - 3) * dx, ymax = (ny - 3) * dx, area = 1 / (dx * dx), sparkP = .012 * dt / S.dt0;
   fuzeV.fill(0); fuzeN.fill(0);
 
-  for (let i = 0; i < S.n; i++) {
+  for (let i = 0; i < S.awake; i++) {
     const gx = X[i] * inv, gy = Y[i] * inv, bx = gx - .5 | 0, by = gy - .5 | 0, fx = gx - bx, fy = gy - by, mt = mat[M[i]];
     const w0 = .5 * (1.5 - fx) * (1.5 - fx), w1 = .75 - (fx - 1) * (fx - 1), w2 = .5 * (fx - .5) * (fx - .5);
     let u = 0, v = 0, a = 0, b = 0, c = 0, d = 0, Tg = 0, mg = 0;
@@ -350,14 +371,14 @@ function frame(buf) {
       out[k++] = 32 * f.kind + a * .99; out[k++] = f.kind === SPARK ? f.size - q * .25 : f.size * (1.6 - a);
     }
   }
-  return { type: 'frame', buf: out.buffer, count: k / STRIDE, t: S.t, h: S.h, tmax: S.tmax, cost: S.cost, steps: S.steps, n: S.n, events: S.events.splice(0) };
+  return { type: 'frame', buf: out.buffer, count: k / STRIDE, t: S.t, h: S.h, tmax: S.tmax, cost: S.cost, steps: S.steps, n: S.n, awake: S.awake, events: S.events.splice(0) };
 }
 
 // Fewer particles allow longer steps as well as cheaper ones, so speed grows as count^-1.5. Lower the detail to reach the wanted speed.
 // rate is sim seconds per real second, ns the measured cost of one particle step.
 function buildFor(o) {
   build(o);
-  const have = 1 / (S.n * o.ns * 1e-9), want = o.rate ? o.rate / S.dt0 : 90;
+  const have = 1 / (S.n * (o.targetDesign ? .4 : 1) * o.ns * 1e-9), want = o.rate ? o.rate / S.dt0 : 90;
   const budget = Math.max(5000, o.budget * (have / want) ** (2 / 3));
   if (budget < .85 * o.budget) build({ ...o, budget });
 }

@@ -40,6 +40,18 @@ let vy = 0, k = 0; for (let i = 0; i < S.n; i++) if (S.P.m[i] === MAT.steel_mild
 assert(vy / k < 600, 'the plate must slow a downward shot, now ' + vy / k);
 build({ ...shot, rot: -90 }); assert(S.flight === Infinity); for (let i = 0; i < 50; i++) advance(1e-6, 5); assert(S.steps === 0 && S.P.y[0] + S.oy < -3);
 
+// Letting untouched particles sleep must not change the outcome.
+const deep = sleep => {
+  build({ shell: grid(150, 12, .002, () => MAT.tungsten), target: 'plate', rot: 0, angle: 0, aim: 0, speed: 1600, thickness: .08, budget: 6000 });
+  while (S.flight > 0) advance(1e-6, 5);
+  if (!sleep) S.awake = S.n;
+  const all = S.n; let asleep = 0; for (let i = 0; i < 500; i++) { step(); asleep = Math.max(asleep, S.n - S.awake); }
+  assert.strictEqual(S.n + S.farN, all); assert(!sleep || asleep > 500);
+  let x = 0, k = 0; for (let i = 0; i < S.awake; i++) if (S.P.m[i] === MAT.tungsten) { x += S.P.x[i]; k++; }
+  return x / k;
+};
+assert(Math.abs(deep(true) - deep(false)) < .01, 'sleeping changes the result');
+
 // The clock follows the asked speed exactly, even below one step per frame.
 build({ shell: he, target: 'plate', rot: 0, angle: 0, aim: 0, speed: 300, thickness: .05, budget: 3000 }); while (S.flight > 0) advance(1e-6, 5);
 const t1 = S.t; for (let i = 0; i < 200; i++) advance(S.dt0 * .3, 1e3);
@@ -51,7 +63,7 @@ assert(S.n < 8000, 'fast speeds must lower the detail');
 const lib = builtins();
 for (const shell of lib.filter(d => d.kind === 'projectile')) for (const t of lib.filter(d => d.kind === 'target')) {
   build({ shell, target: 'x', targetDesign: t, speed: shell.speed, rot: 0, angle: 0, aim: t.aim, thickness: .1, budget: 12000 });
-  const c = shell.w * shell.cell / S.h; assert(S.n < 16000 && S.n > S.shellN + 300, shell.name + ' / ' + t.name + ' ' + S.n + ' ' + S.shellN); assert(c >= 8, 'coarse ' + shell.name);
+  const c = shell.w * shell.cell / S.h; assert(S.n < 52000 && S.n > S.shellN + 300, shell.name + ' / ' + t.name + ' ' + S.n + ' ' + S.shellN); assert(c >= 8, 'coarse ' + shell.name);
 }
 if (file) {
   const d = parseDesigns(file).designs[0]; console.log(d.name, d.w, d.h, d.speed);
