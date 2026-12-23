@@ -1,0 +1,29 @@
+// Self-check, run with: node test.js [design file]
+const fs = require('fs'), assert = require('assert');
+const file = process.argv[2] && fs.readFileSync(process.argv[2], 'utf8');
+const src = ['materials.js', 'sim.js'].map(f => fs.readFileSync(__dirname + '/' + f, 'utf8')).join('\n');
+new Function('assert', 'file', src + `
+const grid = (w, h, cell, fn) => { const data = new Uint8Array(w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data[y * w + x] = fn(x, y); return { kind: 'projectile', name: 'test', speed: 500, w, h, cell, data }; };
+const run = (o, steps) => { build({ target: 'plate', angle: 0, budget: 4000, ...o }); while (S.flight > 0) advance(1e-6, 5);
+  let hot = 0, gas = 0; const ev = []; for (let i = 0; i < steps; i++) { step(); hot = Math.max(hot, S.tmax); gas = Math.max(gas, S.P.B.subarray(0, S.n).filter(b => b > .5).length); ev.push(...S.events.splice(0)); }
+  for (const a of S.list) for (let i = 0; i < S.n; i++) if (!Number.isFinite(a[i])) throw new Error('NaN'); return { hot, ev, gas }; };
+
+const he = grid(60, 24, .004, (x, y) => x > 52 && y > 9 && y < 14 ? MAT.fuze_inertia : x > 3 && x < 53 && y > 3 && y < 20 ? MAT.comp_b : MAT.steel_mild);
+const back = parseDesigns(serializeDesigns([he])).designs[0];
+assert.deepStrictEqual([back.w, back.h, back.cell, [...back.data]], [he.w, he.h, he.cell, [...he.data]], 'round trip');
+for (const bad of ['{', '{}', '{"format":"armor-simulator/designs","version":1,"designs":[{"def":{"art":{"w":2,"h":2,"cell":1,"data":{"$bytes":"AAA="}}}}]}']) assert.throws(() => parseDesigns(bad));
+const odd = JSON.parse(serializeDesigns([he])); odd.designs[0].materials[MAT.comp_b] = 'super_explosive_x';
+assert.match(parseDesigns(JSON.stringify(odd)).notices[0], /Comp B/);
+
+const boom = run({ shell: he, speed: 300, thickness: .05 }, 900);
+assert(boom.ev.length && boom.gas > 100, 'fuze must set off the filler');
+const rod = run({ shell: grid(150, 12, .002, () => MAT.tungsten), speed: 1600, thickness: .08 }, 900);
+assert(rod.hot > 1780, 'fast tungsten must melt steel');
+console.log('ok', boom, rod);
+if (file) {
+  const d = parseDesigns(file).designs[0]; console.log(d.name, d.w, d.h, d.speed);
+  build({ shell: d, target: 'plate', speed: d.speed, angle: 0, thickness: .1, budget: 40000 });
+  while (S.flight > 0) advance(1e-5, 5);
+  const t0 = performance.now(); for (let i = 1; i <= 1600; i++) { step(); const e = S.events.splice(0); if (e.length || i % 200 === 0) console.log(i, (S.t * 1e3).toFixed(3) + 'ms', e.join(), 'n', S.n, 'gas', S.P.B.subarray(0, S.n).filter(b => b > .5).length, 'vmax', S.vmax | 0, 'T', S.tmax | 0); }
+  console.log('ms/step', (performance.now() - t0) / 1600, 'grid', S.nx, S.ny);
+}`)(assert, file);

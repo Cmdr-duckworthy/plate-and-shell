@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Plate and Shell</title>
+<meta name="description" content="A 2D sandbox for firing shells at armor plate. Runs in your browser on desktop and phone.">
+<meta name="theme-color" content="#0a0c11">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="app" id="app">
+  <canvas id="view" aria-label="Firing range"></canvas>
+  <canvas id="edit" aria-label="Cell editor" hidden></canvas>
+  <div id="status"></div>
+  <div id="notice" role="status" hidden></div>
+  <section id="panel" aria-label="Controls">
+    <div class="bar">
+      <button id="fire" class="main" title="Space">Fire</button>
+      <button id="step" title="S">Step</button>
+      <button id="reset" title="R">Reset</button>
+      <button id="toggle" aria-expanded="true" aria-controls="body">Hide</button>
+    </div>
+    <div id="body">
+      <div class="row" role="tablist">
+        <button role="tab" id="tabRange" aria-selected="true">Range</button>
+        <button role="tab" id="tabBuild" aria-selected="false">Builder</button>
+      </div>
+      <div id="range">
+        <div class="field"><label for="shell">Shell</label><select id="shell"></select></div>
+        <div class="field"><label for="target">Target</label><select id="target"></select></div>
+        <div class="field"><label for="speedN">Speed (m/s)</label><input type="number" id="speedN"><input type="range" id="speed" min="20" max="3000" step="10" aria-label="Speed"></div>
+        <div class="field"><label for="angleN">Slope (degrees)</label><input type="number" id="angleN"><input type="range" id="angle" min="0" max="70" step="1" value="0" aria-label="Slope"></div>
+        <div class="field"><label for="thicknessN">Thickness (mm)</label><input type="number" id="thicknessN"><input type="range" id="thickness" min="5" max="600" step="5" aria-label="Thickness"></div>
+        <div class="field"><label for="rate">Playback rate</label><output id="rateOut">1x</output><input type="range" id="rate" min="-3" max="2" step="0.5" value="0"></div>
+        <div class="row"><button id="heat" aria-pressed="false" title="H">Heat view</button><button id="fit">Fit view</button></div>
+        <h2>Designs</h2>
+        <div class="field"><label for="pick">Design to edit or export</label><select id="pick"></select></div>
+        <div class="row"><button id="open">Edit</button><button id="export">Export</button><button id="remove">Remove</button><button id="import">Import file</button></div>
+      </div>
+      <div id="build" hidden>
+        <div class="row" id="tools">
+          <button data-tool="brush" title="B">Brush</button><button data-tool="erase" title="E">Erase</button><button data-tool="fill" title="F">Fill</button><button data-tool="line" title="L">Line</button><button data-tool="pan" title="P">Pan</button>
+        </div>
+        <div class="row"><button id="undo" title="Ctrl+Z">Undo</button><button id="redo" title="Ctrl+Y">Redo</button><button id="mirror" aria-pressed="true" title="M">Mirror</button><button id="fitEdit">Fit</button></div>
+        <div class="field"><label for="size">Brush size (cells)</label><output id="sizeOut"></output><input type="range" id="size" min="1" max="60" value="4"></div>
+        <h2>Material</h2>
+        <div id="mats"></div>
+        <h2>Replace material</h2>
+        <div class="row"><select id="from" aria-label="Material to replace"></select><button id="replace">Replace with selected</button></div>
+        <h2>Design</h2>
+        <div class="field"><label for="name">Name</label><input type="text" id="name" maxlength="60"></div>
+        <div class="field"><label for="kind">Type</label><select id="kind"><option value="projectile">Shell (nose points right)</option><option value="target">Target (front faces left)</option></select></div>
+        <div class="field"><label for="dspeed">Default speed (m/s)</label><input type="number" id="dspeed" min="1" max="5000"></div>
+        <div class="row"><button id="save" class="main">Save and use</button><button id="exportEdit">Export</button></div>
+        <h2>New blank grid</h2>
+        <div class="field"><label for="nw">Width (cells)</label><input type="number" id="nw" value="240" min="8" max="2048"></div>
+        <div class="field"><label for="nh">Height (cells)</label><input type="number" id="nh" value="80" min="8" max="2048"></div>
+        <div class="field"><label for="nc">Cell size (mm)</label><input type="number" id="nc" value="1" min="0.1" max="50" step="0.1"></div>
+        <div class="row"><button id="blank">Start blank</button></div>
+      </div>
+      <footer><a href="privacy.html">Privacy</a><a href="terms.html">Terms</a></footer>
+    </div>
+  </section>
+  <input type="file" id="file" accept=".json,application/json" hidden>
+</main>
+<script src="materials.js"></script>
+<script src="main.js"></script>
+</body>
+</html>
