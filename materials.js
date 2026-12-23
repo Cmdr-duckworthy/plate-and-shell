@@ -18,6 +18,11 @@ const MATS = [
   { id: 'primer_poly', name: 'Primer', rho: 1500, c: 2300, g: .3, Y: 3e7, B: 0, ef: .5, spall: 3e7, Tm: 1e5, cp: 1200, L: 0, k: .1, fr: .3, e: 2e6, D: 5000, Ti: 500, col: '#8c4f4c' },
   { id: 'anfo', name: 'ANFO explosive', rho: 850, c: 1900, g: .3, Y: 1e7, B: 0, ef: .5, spall: 1e7, Tm: 1e5, cp: 1400, L: 0, k: .1, fr: .3, e: 3.7e6, D: 4500, Ti: 600, col: '#b0a37e' },
   { id: 'fuze_inertia', name: 'Inertia fuze', rho: 3500, c: 3300, g: .4, Y: 2e8, B: 0, ef: .6, spall: 6e8, Tm: 1e5, cp: 600, L: 0, k: .5, fr: .3, e: 2.5e6, D: 6000, Ti: 600, fuze: 1, col: '#5a9795' },
+  { id: 'lead', name: 'Lead', rho: 11340, c: 2000, g: .2, Y: 2e7, B: 2e7, ef: 2.5, spall: 3e8, Tm: 600, cp: 130, L: 2.3e4, k: 1, fr: .2, col: '#666a78' },
+  { id: 'wood', name: 'Wood', rho: 650, c: 3000, g: .3, Y: 4e7, B: 0, ef: .12, spall: 6e7, Tm: 1e5, cp: 1700, L: 0, k: .1, fr: .4, col: '#8a6a45' },
+  { id: 'rubber', name: 'Rubber', rho: 1150, c: 1500, g: .15, Y: 1.5e7, B: 0, ef: 2.5, spall: 2e7, Tm: 1e5, cp: 1900, L: 0, k: .1, fr: .5, col: '#484a53' },
+  { id: 'gel', name: 'Dummy gel', rho: 1060, c: 1500, g: .15, Y: 2e5, B: 0, ef: 1.2, spall: 5e6, Tm: 1e5, cp: 3500, L: 0, k: .1, fr: .1, col: '#a98a72' },
+  { id: 'bone', name: 'Dummy bone', rho: 1900, c: 3000, g: .4, Y: 1.2e8, B: 0, ef: .03, spall: 8e7, Tm: 1e5, cp: 1300, L: 0, k: .1, fr: .4, col: '#d0c8b2' },
 ];
 const MAT = Object.fromEntries(MATS.map((m, i) => [m ? m.id : 'empty', i]));
 
@@ -25,7 +30,8 @@ const FALLBACK = [
   [/fuze|fuse|detonator/, 'fuze_inertia'], [/primer|igniter/, 'primer_poly'], [/propel|powder|cordite/, 'propellant'],
   [/anfo/, 'anfo'], [/explos|comp_|tnt|rdx|hmx|petn|octol|amatol|torpex|c4|semtex/, 'comp_b'],
   [/tungsten|carbide|uranium|\bdu\b|tantalum/, 'tungsten'], [/hard|hha|face/, 'steel_hha'], [/rha|armou?r/, 'steel_rha'],
-  [/steel|iron/, 'steel_mild'], [/copper|brass|bronze|lead|gold/, 'copper'], [/alumin(i)?um|titanium|magnes|plastic|poly|wood|rubber/, 'aluminium'],
+  [/steel|iron/, 'steel_mild'], [/\blead\b/, 'lead'], [/copper|brass|bronze|gold/, 'copper'], [/alumin(i)?um|titanium|magnes/, 'aluminium'],
+  [/wood|timber|plywood/, 'wood'], [/rubber|plastic|poly|foam/, 'rubber'], [/bone|skull/, 'bone'], [/gel|flesh|muscle|skin|organ|tissue|brain/, 'gel'],
   [/glass|ceramic|alumina/, 'glass'], [/concrete|brick|stone|rock|sand/, 'concrete'],
 ];
 

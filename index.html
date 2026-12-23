@@ -33,8 +33,10 @@
         <div class="field"><label for="target">Target</label><select id="target"></select></div>
         <div class="field"><label for="speedN">Speed (m/s)</label><input type="number" id="speedN"><input type="range" id="speed" min="20" max="3000" step="10" aria-label="Speed"></div>
         <div class="field"><label for="angleN">Slope (degrees)</label><input type="number" id="angleN"><input type="range" id="angle" min="0" max="70" step="1" value="0" aria-label="Slope"></div>
+        <div class="field"><label for="aimN">Aim height (%)</label><input type="number" id="aimN"><input type="range" id="aim" min="-95" max="95" step="1" value="0" aria-label="Aim height"></div>
         <div class="field"><label for="thicknessN">Thickness (mm)</label><input type="number" id="thicknessN"><input type="range" id="thickness" min="5" max="600" step="5" aria-label="Thickness"></div>
-        <div class="field"><label for="rate">Playback rate</label><output id="rateOut">1x</output><input type="range" id="rate" min="-3" max="2" step="0.5" value="0"></div>
+        <div class="row"><button id="slowmo" aria-pressed="true" title="T">Slow motion</button></div>
+        <div class="field"><label for="rate">Slow motion rate</label><output id="rateOut">1x</output><input type="range" id="rate" min="-3" max="2" step="0.5" value="0"></div>
         <div class="row"><button id="heat" aria-pressed="false" title="H">Heat view</button><button id="fit">Fit view</button></div>
         <h2>Designs</h2>
         <div class="field"><label for="pick">Design to edit or export</label><select id="pick"></select></div>
@@ -67,6 +69,7 @@
   <input type="file" id="file" accept=".json,application/json" hidden>
 </main>
 <script src="materials.js"></script>
+<script src="designs.js"></script>
 <script src="main.js"></script>
 </body>
 </html>

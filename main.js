@@ -8,32 +8,7 @@ function notice(msg) { $('notice').textContent = msg; $('notice').hidden = !msg;
 
 /* Designs */
 
-function paint(name, speed, thickness, w, h, cell, fn) {
-  const data = new Uint8Array(w * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data[y * w + x] = fn(x + .5, Math.abs(y + .5 - h / 2), h / 2) || 0;
-  return { kind: 'projectile', name, speed, thickness, w, h, cell, data, builtin: true };
-}
-const ogive = (x, len, nose, r) => x < len - nose ? r : r * Math.sqrt(Math.max(0, 1 - ((x - len + nose) / nose) ** 2));
-const M = MAT;
-const library = [
-  paint('Tungsten long rod', 1600, 80, 300, 20, .001, (x, y, r) => y < ogive(x, 300, 30, r) && M.tungsten),
-  paint('88 mm solid AP shot', 800, 90, 250, 88, .001, (x, y, r) => y < ogive(x, 250, 120, r) && (x > 12 && x < 20 && y > r - 4 ? M.copper : M.steel_hha)),
-  paint('105 mm HE shell', 480, 30, 380, 105, .001, (x, y, r) => {
-    if (x > 330) return y < Math.min(13, (380 - x) * .6 + 3) && (y < 9 ? M.fuze_inertia : M.copper);
-    const o = ogive(x, 365, 190, r);
-    if (y >= o) return 0;
-    if (x > 285 && y < 7) return M.primer_poly;
-    return x > 16 && x < 325 && y < o - 13 ? M.comp_b : M.steel_mild;
-  }),
-  paint('100 mm shaped charge', 250, 120, 420, 100, .001, (x, y, r) => {
-    const o = x < 200 ? r : r * Math.max(.3, 1 - (x - 200) / 250);
-    if (y >= o) return 0;
-    if (y > o - 6 || x < 5 || x > 405) return x < 200 ? M.steel_mild : M.aluminium;
-    if (x < 26) return y < 14 ? M.fuze_inertia : M.steel_mild;
-    const cone = 95 + y * 2.1; // liner inner face
-    return x > 200 ? 0 : x < cone - 8 ? M.comp_b : x < cone ? M.copper : 0;
-  }),
-];
+const library = builtins();
 const STORE = 'plate-and-shell.designs';
 try { const s = localStorage.getItem(STORE); if (s) library.push(...parseDesigns(s).designs); } catch { notice('Saved designs could not be read.'); }
 function persist() {
@@ -60,7 +35,7 @@ async function importFile(file) {
     const { designs, notices } = parseDesigns(await file.text());
     library.push(...designs);
     fillLists(designs[0]);
-    if (designs[0].kind === 'projectile') useShell(); else rebuild();
+    if (designs[0].kind === 'projectile') useShell(); else { useTarget(); rebuild(); }
     setTab('range');
     if (persist() || notices.length) notice([`Imported ${designs.map(d => d.name).join(', ')}.`, ...notices].join('\n'));
   } catch (e) { notice(e.message); }
@@ -76,19 +51,21 @@ function download(d) {
 
 const sim = new Worker('sim.js');
 let buildId = 0, state = 'building', waiting = false, spare = null, scene = null, last = null, stepOnce = false, fitNext = true, heat = false, slow = 0;
+// Off means as fast as the device can compute, with coarser particles: at true speed a hit is over within one screen refresh.
+let slowmo = true;
 let budget = coarse ? 12000 : 40000;
 
 function rebuild(refit = true) {
   const d = shellNow(), t = $('target').value;
   state = 'building'; slow = 0; fitNext ||= refit;
-  sim.postMessage({ type: 'build', id: ++buildId, budget, shell: d, target: t, targetDesign: library[t], speed: +$('speed').value, angle: +$('angle').value, thickness: $('thickness').value / 1000 });
+  sim.postMessage({ type: 'build', id: ++buildId, budget: slowmo ? budget : Math.min(budget, 8000), shell: d, target: t, targetDesign: library[t], speed: +$('speed').value, angle: +$('angle').value, aim: $('aim').value / 100, thickness: $('thickness').value / 1000 });
   buttons();
 }
 sim.onmessage = ({ data: f }) => {
   if (f.type === 'error') { state = 'ready'; waiting = false; return notice('The simulation stopped: ' + f.message); }
   if (f.type === 'built') {
     if (f.id !== buildId) return;
-    scene = f; state = pendingFire ? 'running' : 'ready'; pendingFire = false; waiting = false;
+    scene = f; uploadStill(); state = pendingFire ? 'running' : 'ready'; pendingFire = false; waiting = false;
     if (fitNext) { fitRange(); fitNext = false; }
   } else {
     waiting = false;
@@ -110,10 +87,12 @@ function fire() {
   buttons();
 }
 function reset() {
-  if (slow > 14 && budget > 6000) { budget = Math.round(budget * .7); notice(`Detail lowered to ${budget} particles to keep the simulation quick.`); }
+  if (slowmo && slow > 14 && budget > 6000) { budget = Math.round(budget * .7); notice(`Detail lowered to ${budget} particles to keep the simulation quick.`); }
   setTab('range'); rebuild(false);
 }
 function buttons() {
+  const drawn = !!library[$('target').value];
+  for (const s of ['', 'N']) { $('aim' + s).disabled = !drawn; $('thickness' + s).disabled = drawn; }
   $('fire').textContent = { running: 'Pause', paused: 'Resume' }[state] || 'Fire';
   $('remove').disabled = library[$('pick').value].builtin;
 }
@@ -122,7 +101,7 @@ function tick(dt) {
   if (waiting || !(state === 'running' || stepOnce)) return;
   waiting = true;
   const buf = spare; spare = null;
-  sim.postMessage({ type: 'advance', id: buildId, steps: stepOnce ? 4 : 150 * rate() * dt, limit: 28, buf }, buf ? [buf] : []);
+  sim.postMessage({ type: 'advance', id: buildId, steps: stepOnce ? 4 : slowmo ? 150 * rate() * dt : 1e4, limit: 28, buf }, buf ? [buf] : []);
   stepOnce = false;
 }
 function showStatus() {
@@ -132,7 +111,7 @@ function showStatus() {
 
 /* WebGL view */
 
-let gl, prog = {}, vbo, vao, field, fieldTex, dirty = true, count = 0;
+let gl, prog = {}, vbo, vao, stillVbo, stillVao, field, fieldTex, dirty = true, count = 0;
 const cam = { x: 0, y: 0, z: 500 }, ecam = { x: 0, y: 0, z: 4 };
 const VS = `#version 300 es
 precision highp float; layout(location=0) in vec4 a; layout(location=1) in float s;
@@ -185,16 +164,23 @@ function initGL() {
   gl.useProgram(prog.pts.p);
   gl.uniform3fv(prog.pts.u('pal'), new Float32Array(MATS.flatMap(m => m ? [1, 3, 5].map(k => parseInt(m.col.substr(k, 2), 16) / 255) : [0, 0, 0])));
   for (const q of ['pts', 'quad']) prog[q].loc = Object.fromEntries(['cam', 'res', 'h', 'pass', 'heat', 'grid'].map(n => [n, prog[q].u(n)]));
-  vao = gl.createVertexArray(); vbo = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 20, 0);
-  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 20, 16);
+  const points = buf => {
+    const a = gl.createVertexArray(); gl.bindVertexArray(a); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 20, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 20, 16);
+    return a;
+  };
+  vao = points(vbo = gl.createBuffer()); stillVao = points(stillVbo = gl.createBuffer());
   field = gl.createFramebuffer(); fieldTex = null;
   if (last) upload(last);
+  uploadStill();
 }
 view.addEventListener('webglcontextlost', e => { e.preventDefault(); gl = null; });
 view.addEventListener('webglcontextrestored', () => { initGL(); resize(); });
 
 function upload(f) { count = f.count; if (gl) { gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(f.buf, 0, count * 5), gl.STREAM_DRAW); } }
+// The part of a large target that is too far from the hit to simulate, drawn as fixed scenery.
+function uploadStill() { if (gl && scene) { gl.bindBuffer(gl.ARRAY_BUFFER, stillVbo); gl.bufferData(gl.ARRAY_BUFFER, scene.still, gl.STATIC_DRAW); } }
 function gridStep() { const t = 45 / cam.z, p = 10 ** Math.floor(Math.log10(t)); return +(p * [1, 2, 5, 10].find(k => k * p >= t)).toPrecision(3); }
 
 // The stage is the part of the window the panel leaves free.
@@ -220,6 +206,7 @@ function draw() {
   gl.viewport(0, 0, W, H); gl.bindVertexArray(vao);
   gl.bindFramebuffer(gl.FRAMEBUFFER, field); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); points(0);
+  if (scene.still.length) { gl.uniform1f(prog.pts.loc.h, scene.stillH); gl.bindVertexArray(stillVao); gl.drawArrays(gl.POINTS, 0, scene.still.length / 5); gl.bindVertexArray(vao); }
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.disable(gl.BLEND);
   const l = prog.quad.loc; gl.useProgram(prog.quad.p); gl.uniform4fv(l.cam, c); gl.uniform2f(l.res, W, H); gl.uniform1f(l.grid, gridStep()); gl.bindTexture(gl.TEXTURE_2D, fieldTex); gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); points(1);
@@ -316,7 +303,7 @@ const ptrs = new Map();
 let act = null, pinch = null;
 const camNow = () => tab === 'range' ? cam : ecam;
 const toWorld = (x, y) => { const s = stage(), c = camNow(); return [c.x + (x - s.x - s.w / 2) / c.z, c.y + (y - s.y - s.h / 2) / c.z]; };
-function zoomAt(x, y, k) { const c = camNow(), a = toWorld(x, y); c.z = clamp(c.z * k, tab === 'range' ? 20 : .05, tab === 'range' ? 2e5 : 80); const b = toWorld(x, y); c.x += a[0] - b[0]; c.y += a[1] - b[1]; dirty = true; showStatus(); }
+function zoomAt(x, y, k) { const c = camNow(), a = toWorld(x, y); c.z = clamp(c.z * k, tab === 'range' ? .5 : .05, tab === 'range' ? 2e5 : 80); const b = toWorld(x, y); c.x += a[0] - b[0]; c.y += a[1] - b[1]; dirty = true; showStatus(); }
 function cancelStroke() { if (act === 'paint') { ed.data = undo.pop(); repaint(); editButtons(); } line = null; act = null; }
 for (const cv of [view, edit]) {
   cv.addEventListener('pointerdown', e => {
@@ -357,7 +344,7 @@ for (const cv of [view, edit]) {
 
 function shut(v) { panel.classList.toggle('shut', v); $('toggle').textContent = v ? 'Show' : 'Hide'; $('toggle').setAttribute('aria-expanded', !v); dirty = true; if (tab === 'range') fitRange(); else fitTo(ecam, 0, 0, ed.w, ed.h); }
 function setPair(id, v) { $(id).value = v; $(id + 'N').value = $(id).value; }
-for (const id of ['speed', 'angle', 'thickness']) {
+for (const id of ['speed', 'angle', 'aim', 'thickness']) {
   const r = $(id), n = $(id + 'N'); n.min = r.min; n.max = r.max; n.step = r.step; n.value = r.value;
   r.addEventListener('input', () => { n.value = r.value; rebuild(); });
   n.addEventListener('change', () => { setPair(id, n.value); rebuild(); });
@@ -367,13 +354,15 @@ function useShell() {
   setPair('thickness', d.thickness || d.h * d.cell * 300); rebuild();
 }
 $('shell').onchange = () => { $('pick').value = $('shell').value; useShell(); };
-$('target').onchange = () => { if ($('target').value === 'slope') setPair('angle', 50); if ($('target').value === 'plate') setPair('angle', 0); rebuild(); };
+$('target').onchange = () => { if ($('target').value === 'slope') setPair('angle', 50); if ($('target').value === 'plate') setPair('angle', 0); useTarget(); rebuild(); };
+function useTarget() { const d = library[$('target').value]; if (d) { setPair('angle', 0); setPair('aim', Math.round((d.aim || 0) * 100)); } }
 $('rate').oninput = () => { $('rateOut').textContent = +rate().toFixed(2) + 'x'; };
 $('fire').onclick = fire; $('reset').onclick = reset;
 const oneStep = () => { setTab('range'); if (state === 'building') return; state = 'paused'; stepOnce = true; buttons(); };
 $('step').onclick = oneStep; $('toggle').onclick = () => shut(!panel.classList.contains('shut'));
 const toggleHeat = () => { heat = !heat; $('heat').setAttribute('aria-pressed', heat); dirty = true; };
-$('heat').onclick = toggleHeat; $('fit').onclick = fitRange; $('fitEdit').onclick = () => fitTo(ecam, 0, 0, ed.w, ed.h);
+const toggleSlow = () => { slowmo = !slowmo; $('slowmo').setAttribute('aria-pressed', slowmo); $('rate').disabled = !slowmo; if (state === 'ready') rebuild(false); };
+$('slowmo').onclick = toggleSlow; $('heat').onclick = toggleHeat; $('fit').onclick = fitRange; $('fitEdit').onclick = () => fitTo(ecam, 0, 0, ed.w, ed.h);
 $('tabRange').onclick = () => setTab('range'); $('tabBuild').onclick = () => setTab('build');
 $('import').onclick = () => $('file').click();
 $('file').onchange = () => { importFile($('file').files[0]); $('file').value = ''; };
@@ -410,7 +399,7 @@ $('save').onclick = () => {
   const d = edited(); if (!d) return;
   const i = library.findIndex(q => !q.builtin && q.name === d.name && q.kind === d.kind);
   if (i < 0) library.push(d); else library[i] = d;
-  fillLists(d); setTab('range'); if (d.kind === 'projectile') useShell(); else rebuild();
+  fillLists(d); setTab('range'); if (d.kind === 'projectile') useShell(); else { useTarget(); rebuild(); }
   if (persist()) notice(`Saved ${d.name}.`);
 };
 $('exportEdit').onclick = () => { const d = edited(); if (d) download(d); };
@@ -421,7 +410,7 @@ addEventListener('keydown', e => {
   if (e.ctrlKey || e.metaKey) { if (tab === 'build' && (k === 'z' || k === 'y')) { e.preventDefault(); k === 'y' || e.shiftKey ? travel(redo, undo) : travel(undo, redo); } return; }
   if (e.altKey) return;
   if (k === ' ') { if (e.target.tagName === 'BUTTON') return; e.preventDefault(); if (!e.repeat) fire(); }
-  else if (tab === 'range') ({ s: oneStep, r: reset, h: toggleHeat })[k]?.();
+  else if (tab === 'range') ({ s: oneStep, r: reset, h: toggleHeat, t: toggleSlow })[k]?.();
   else { const t = { b: 'brush', e: 'erase', f: 'fill', l: 'line', p: 'pan' }[k]; if (t) { tool = t; editButtons(); } else if (k === 'm') toggleMirror(); }
 });
 addEventListener('dragover', e => { e.preventDefault(); app.classList.add('drop'); });
