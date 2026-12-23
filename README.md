@@ -22,4 +22,4 @@ There is no build step. Serve the folder and open it:
 - `sim.js`: the physics (MLS-MPM), in a Web Worker
 - `main.js`: interface, builder and WebGL2 drawing
 
-The physics is simplified for speed: elastic stiffness and explosive energy are scaled down, and heating is scaled up. It is not an engineering tool.
+The physics is simplified for speed: elastic stiffness and explosive energy are scaled down, and heating is scaled up. It is not an engineering tool. 
