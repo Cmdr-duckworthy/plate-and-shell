@@ -1,5 +1,10 @@
-// Self-check, run with: node test.js [design file]
+// Self-check, run with: node test.js [design file]. After changing a script or style, run node test.js --stamp
 const fs = require('fs'), assert = require('assert');
+// Browsers cache each file separately, so index.html must name the current version of all of them.
+const read = f => fs.readFileSync(__dirname + '/' + f, 'utf8').replace(/\r/g, '');
+const v = require('crypto').createHash('sha1').update(['materials.js', 'designs.js', 'sim.js', 'main.js', 'style.css'].map(read).join()).digest('hex').slice(0, 8);
+if (process.argv[2] === '--stamp') { fs.writeFileSync(__dirname + '/index.html', read('index.html').replace(/\?v=\w+/g, '?v=' + v)); process.exit(); }
+assert((read('index.html').match(/\?v=\w+/g) || []).every(q => q === '?v=' + v), 'files changed: run node test.js --stamp');
 const file = process.argv[2] && fs.readFileSync(process.argv[2], 'utf8');
 const src = ['materials.js', 'sim.js', 'designs.js'].map(f => fs.readFileSync(__dirname + '/' + f, 'utf8')).join('\n');
 new Function('assert', 'file', src + `
