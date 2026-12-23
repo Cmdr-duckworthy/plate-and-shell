@@ -14,7 +14,7 @@ There is no build step. Serve the folder and open it:
 
     python3 -m http.server
 
-`node test.js` runs the self-check. Add the path of a design file to simulate that too.
+`node test.js` runs the self-check. Add the path of a design file to simulate that too. After changing a script or the stylesheet, run `node test.js --stamp` so browsers fetch the new files instead of cached ones.
 
 ## Files
 

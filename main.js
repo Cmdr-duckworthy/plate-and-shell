@@ -4,7 +4,8 @@ const coarse = matchMedia('(pointer: coarse)').matches;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 let noticeTimer;
-function notice(msg) { $('notice').textContent = msg; $('notice').hidden = !msg; clearTimeout(noticeTimer); noticeTimer = setTimeout(() => $('notice').hidden = true, 8000); }
+const version = document.currentScript.src.split('?')[1] || ''; // passed on so the worker never mixes old and new files
+function notice(msg) { $('notice').className = ''; $('notice').textContent = msg; $('notice').hidden = !msg; clearTimeout(noticeTimer); noticeTimer = setTimeout(() => $('notice').hidden = true, 8000); }
 
 /* Designs */
 
@@ -49,7 +50,7 @@ function download(d) {
 
 /* Simulation link */
 
-const sim = new Worker('sim.js');
+const sim = new Worker('sim.js?' + version);
 let buildId = 0, state = 'building', waiting = false, spare = null, scene = null, last = null, stepOnce = false, fitNext = true, heat = false, slow = 0;
 // Off means as fast as the device can compute, with coarser particles: at true speed a hit is over within one screen refresh.
 let slowmo = true;
@@ -431,4 +432,5 @@ function loop(t) {
   if (dirty) { dirty = false; tab === 'range' ? draw() : drawEdit(); }
   requestAnimationFrame(loop);
 }
+if ($('notice').className) notice('');
 fillLists(); editButtons(); initGL(); resize(); useShell(); requestAnimationFrame(loop);

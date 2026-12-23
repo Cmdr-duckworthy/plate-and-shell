@@ -1,6 +1,6 @@
 'use strict';
 // 2D MLS-MPM in a worker. SI units, y down. Stress is rate-form elastoplastic (von Mises, thermal softening, damage).
-if (typeof importScripts === 'function') importScripts('materials.js');
+if (typeof importScripts === 'function') importScripts('materials.js' + location.search);
 
 const BLAST = .4;      // shortcut: share of explosive energy kept, so gas sound speed does not shrink the timestep; raise with a faster solver
 const HEAT = 2.5;      // plastic work to heat gain, above the real 0.9 because coarse cells smear out thin hot shear bands

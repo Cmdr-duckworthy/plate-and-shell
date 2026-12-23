@@ -8,14 +8,14 @@
 <meta name="theme-color" content="#0a0c11">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=31995731">
 </head>
 <body>
 <main class="app" id="app">
   <canvas id="view" aria-label="Firing range"></canvas>
   <canvas id="edit" aria-label="Cell editor" hidden></canvas>
   <div id="status"></div>
-  <div id="notice" role="status" hidden></div>
+  <div id="notice" class="late" role="status">The page did not finish loading. Press Ctrl+F5, or close the tab and open it again.</div>
   <section id="panel" aria-label="Controls">
     <div class="bar">
       <button id="fire" class="main" title="Space">Fire</button>
@@ -68,8 +68,8 @@
   </section>
   <input type="file" id="file" accept=".json,application/json" hidden>
 </main>
-<script src="materials.js"></script>
-<script src="designs.js"></script>
-<script src="main.js"></script>
+<script src="materials.js?v=31995731"></script>
+<script src="designs.js?v=31995731"></script>
+<script src="main.js?v=31995731"></script>
 </body>
 </html>
